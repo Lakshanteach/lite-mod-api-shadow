@@ -99,13 +99,18 @@ function isGateOrDirectUrl(u = "") {
   if (!u || typeof u !== "string") return false;
   return (
     isDirectApkUrl(u) ||
-    /dl\.openmods\.org\/go\//i.test(u)
+    /dl\.openmods\.org\/go\//i.test(u) ||
+    /(?:download|dl|mirror|file|get_file|cdn)\b/i.test(u) && !/liteapks\.com\/download\/[^/?#]+(?:\/\d+)?\/?$/i.test(u)
   );
 }
 
 function isDownloadSubpage(u = "") {
   if (!u || typeof u !== "string") return false;
   return /liteapks\.com\/download\/[^/?#]+(?:\/\d+)?/i.test(u);
+}
+
+function isStaticAsset(u = "") {
+  return /\.(?:css|js|png|jpg|jpeg|webp|gif|svg|ico|woff2?|ttf|map)(?:[?#]|$)/i.test(u);
 }
 
 async function fetchHtml(url, referer = BASE_URL, retry = 1) {
@@ -123,7 +128,7 @@ async function fetchHtml(url, referer = BASE_URL, retry = 1) {
       });
       if (res.ok) {
         const text = await res.text();
-        if (text && text.length > 100) {
+        if (text && text.length > 50) {
           return { ok: true, html: text, finalUrl: res.url || url };
         }
       }
@@ -143,7 +148,7 @@ function parseSearchResults(html = "", query = "") {
     if (!href || !href.startsWith(BASE_URL)) continue;
     if (
       /\/(?:category|tag|page|download|dmca|privacy|about|contact|search|wp-admin|wp-content|apps|games|news|browse-apps-games|advertiser|modding-job|modding-required|report)\b/i.test(href) ||
-      /\.(?:css|js|png|jpg|jpeg|webp|gif|svg|ico|xml|json)(?:[?#]|$)/i.test(href)
+      isStaticAsset(href)
     ) continue;
 
     if (!/\.html(?:[?#]|$)/i.test(href) && !/^https:\/\/liteapks\.com\/[a-z0-9-]+\/?$/i.test(href)) continue;
@@ -226,13 +231,16 @@ function parseGameInfo(html = "", pageUrl = "") {
 function extractAllLinksFromHtml(html = "", baseUrl = BASE_URL) {
   const directOrGate = new Set();
   const subPages = new Set();
+  const hints = new Set();
   const text = String(html || "").replace(/\\\//g, "/").replace(/&amp;/gi, "&");
 
   const consider = (raw) => {
     if (!raw) return;
-    const u = absUrl(String(raw).trim().replace(/[,;]+$/, ""), baseUrl);
-    if (!u) return;
-    if (/\.(?:jpg|jpeg|png|webp|gif|css|js|svg|ico|woff2?|ttf|map)(?:[?#]|$)/i.test(u)) return;
+    const cleaned = String(raw).trim().replace(/[,;]+$/, "");
+    if (!cleaned || cleaned.startsWith("#") || cleaned.startsWith("javascript:")) return;
+    const u = absUrl(cleaned, baseUrl);
+    if (!u || isStaticAsset(u)) return;
+
     if (isGateOrDirectUrl(u)) {
       directOrGate.add(u);
     } else if (isDownloadSubpage(u)) {
@@ -243,16 +251,25 @@ function extractAllLinksFromHtml(html = "", baseUrl = BASE_URL) {
   for (const m of text.matchAll(/<a\b[^>]*href=["']([^"']+)["'][^>]*>([\s\S]*?)<\/a>/gi)) {
     consider(m[1]);
   }
-  for (const m of text.matchAll(/(?:href|src|data-href|data-url|data-download)\s*[:=]\s*["']([^"']+)["']/gi)) {
+  for (const m of text.matchAll(/(?:href|src|data-href|data-url|data-download|action)\s*[:=]\s*["']([^"']+)["']/gi)) {
     consider(m[1]);
+    hints.add(m[1]);
   }
-  for (const m of text.matchAll(/https?:\/\/[^\s"'<>`\\)]+/gi)) {
+  for (const m of text.matchAll(/https?:\/\/[a-zA-Z0-9.-]+\.[a-zA-Z]{2,}[^\s"'<>`\\)]*/g)) {
     consider(m[0]);
+    if (!isStaticAsset(m[0]) && hints.size < 40) {
+      hints.add(m[0]);
+    }
+  }
+  for (const m of text.matchAll(/(?:location(?:\.href)?|window\.open)\s*[:=]\s*["']([^"']+)["']/gi)) {
+    consider(m[1]);
+    if (hints.size < 45) hints.add(m[1]);
   }
 
   return {
     directOrGate: [...directOrGate],
-    subPages: [...subPages]
+    subPages: [...subPages],
+    hints: [...hints]
   };
 }
 
@@ -291,6 +308,7 @@ async function fullScrapeDownloadChain(downloadPageUrl, refererUrl, fallbackTitl
   const visitedPages = new Set();
   const allDirectOrGate = new Set();
   const allSubPages = new Set();
+  const rawHints = new Set();
   let variants = [];
 
   if (downloadPageUrl) {
@@ -301,10 +319,10 @@ async function fullScrapeDownloadChain(downloadPageUrl, refererUrl, fallbackTitl
       const rootLinks = extractAllLinksFromHtml(rootPage.html, rootPage.finalUrl || downloadPageUrl);
       rootLinks.directOrGate.forEach(u => allDirectOrGate.add(u));
       rootLinks.subPages.forEach(u => allSubPages.add(u));
+      rootLinks.hints.forEach(h => rawHints.add(h));
     }
   }
 
-  // Also check variant URLs as subpages if they point to /download/.../1, /2, etc.
   for (const v of variants) {
     if (isDownloadSubpage(v.url)) {
       allSubPages.add(v.url);
@@ -313,8 +331,7 @@ async function fullScrapeDownloadChain(downloadPageUrl, refererUrl, fallbackTitl
     }
   }
 
-  // Crawl subpages to extract real APK / openmods / liteapks.dev links
-  const subQueue = [...allSubPages].slice(0, 8);
+  const subQueue = [...allSubPages].slice(0, 10);
   for (const subUrl of subQueue) {
     if (visitedPages.has(subUrl)) continue;
     visitedPages.add(subUrl);
@@ -324,8 +341,8 @@ async function fullScrapeDownloadChain(downloadPageUrl, refererUrl, fallbackTitl
 
     const extracted = extractAllLinksFromHtml(subRes.html, subRes.finalUrl || subUrl);
     extracted.directOrGate.forEach(u => allDirectOrGate.add(u));
+    extracted.hints.forEach(h => rawHints.add(h));
 
-    // Attach resolved directUrl back onto matching variant if found
     const firstFound =
       extracted.directOrGate.find(isDirectApkUrl) ||
       extracted.directOrGate[0] ||
@@ -348,7 +365,6 @@ async function fullScrapeDownloadChain(downloadPageUrl, refererUrl, fallbackTitl
     }
   }
 
-  // Also ensure any directOrGate links are included in variants if variants list is empty
   for (const dUrl of allDirectOrGate) {
     if (!variants.some(v => v.url === dUrl || v.directUrl === dUrl)) {
       variants.push({
@@ -378,6 +394,7 @@ async function fullScrapeDownloadChain(downloadPageUrl, refererUrl, fallbackTitl
     dl: priorityUrl,
     downloadUrl: priorityUrl,
     allLinks,
+    rawHints: [...rawHints].slice(0, 40),
     variants,
     downloads: variants
   };
