@@ -55,6 +55,10 @@ function cleanTitle(str = "") {
     .trim();
 }
 
+function stripHash(u = "") {
+  return String(u || "").replace(/#.*$/, "");
+}
+
 function absUrl(href = "", base = BASE_URL) {
   if (!href) return null;
   const s = String(href).trim();
@@ -87,20 +91,12 @@ function extractVersion(text = "") {
   return v;
 }
 
-function isDirectApkUrl(u = "") {
+function isRealBinaryOrGateUrl(u = "") {
   if (!u || typeof u !== "string") return false;
   return (
     /(?:apk|download)\.liteapks\.dev/i.test(u) ||
-    /\.(?:apk|xapk|apks|zip|rar|7z|obb)(?:[?#]|$)/i.test(u)
-  );
-}
-
-function isGateOrDirectUrl(u = "") {
-  if (!u || typeof u !== "string") return false;
-  return (
-    isDirectApkUrl(u) ||
     /dl\.openmods\.org\/go\//i.test(u) ||
-    /(?:download|dl|mirror|file|get_file|cdn)\b/i.test(u) && !/liteapks\.com\/download\/[^/?#]+(?:\/\d+)?\/?$/i.test(u)
+    /\.(?:apk|xapk|apks|zip|rar|7z|obb)(?:[?#]|$)/i.test(u)
   );
 }
 
@@ -144,7 +140,7 @@ function parseSearchResults(html = "", query = "") {
 
   const anchorRegex = /<a\b[^>]*href=["']([^"']+)["'][^>]*>([\s\S]*?)<\/a>/gi;
   for (const m of html.matchAll(anchorRegex)) {
-    const href = absUrl(m[1], BASE_URL);
+    const href = stripHash(absUrl(m[1], BASE_URL) || "");
     if (!href || !href.startsWith(BASE_URL)) continue;
     if (
       /\/(?:category|tag|page|download|dmca|privacy|about|contact|search|wp-admin|wp-content|apps|games|news|browse-apps-games|advertiser|modding-job|modding-required|report)\b/i.test(href) ||
@@ -210,7 +206,7 @@ function parseGameInfo(html = "", pageUrl = "") {
 
   let downloadPageUrl = null;
   for (const m of html.matchAll(/href=["']([^"']*\/download\/[^"']+)["']/gi)) {
-    const u = absUrl(m[1], pageUrl);
+    const u = stripHash(absUrl(m[1], pageUrl) || "");
     if (u && /liteapks\.com\/download\//i.test(u)) {
       downloadPageUrl = u;
       break;
@@ -228,23 +224,23 @@ function parseGameInfo(html = "", pageUrl = "") {
   };
 }
 
-function extractAllLinksFromHtml(html = "", baseUrl = BASE_URL) {
-  const directOrGate = new Set();
+function extractRealLinksFromHtml(html = "", baseUrl = BASE_URL) {
+  const realLinks = new Set();
   const subPages = new Set();
-  const hints = new Set();
   const text = String(html || "").replace(/\\\//g, "/").replace(/&amp;/gi, "&");
 
   const consider = (raw) => {
     if (!raw) return;
     const cleaned = String(raw).trim().replace(/[,;]+$/, "");
     if (!cleaned || cleaned.startsWith("#") || cleaned.startsWith("javascript:")) return;
-    const u = absUrl(cleaned, baseUrl);
-    if (!u || isStaticAsset(u)) return;
+    const abs = absUrl(cleaned, baseUrl);
+    if (!abs || isStaticAsset(abs)) return;
+    const cleanNoHash = stripHash(abs);
 
-    if (isGateOrDirectUrl(u)) {
-      directOrGate.add(u);
-    } else if (isDownloadSubpage(u)) {
-      subPages.add(u);
+    if (isRealBinaryOrGateUrl(cleanNoHash)) {
+      realLinks.add(cleanNoHash);
+    } else if (isDownloadSubpage(cleanNoHash)) {
+      subPages.add(cleanNoHash);
     }
   };
 
@@ -253,23 +249,14 @@ function extractAllLinksFromHtml(html = "", baseUrl = BASE_URL) {
   }
   for (const m of text.matchAll(/(?:href|src|data-href|data-url|data-download|action)\s*[:=]\s*["']([^"']+)["']/gi)) {
     consider(m[1]);
-    hints.add(m[1]);
   }
   for (const m of text.matchAll(/https?:\/\/[a-zA-Z0-9.-]+\.[a-zA-Z]{2,}[^\s"'<>`\\)]*/g)) {
     consider(m[0]);
-    if (!isStaticAsset(m[0]) && hints.size < 40) {
-      hints.add(m[0]);
-    }
-  }
-  for (const m of text.matchAll(/(?:location(?:\.href)?|window\.open)\s*[:=]\s*["']([^"']+)["']/gi)) {
-    consider(m[1]);
-    if (hints.size < 45) hints.add(m[1]);
   }
 
   return {
-    directOrGate: [...directOrGate],
-    subPages: [...subPages],
-    hints: [...hints]
+    realLinks: [...realLinks],
+    subPages: [...subPages]
   };
 }
 
@@ -279,12 +266,12 @@ function parseVariantRowsFromHtml(html = "", pageUrl = "", fallbackVersion = nul
 
   const anchorRegex = /<a\b[^>]*href=["']([^"']+)["'][^>]*>([\s\S]*?)<\/a>/gi;
   for (const m of html.matchAll(anchorRegex)) {
-    const abs = absUrl(m[1], pageUrl);
+    const abs = stripHash(absUrl(m[1], pageUrl) || "");
     if (!abs || seen.has(abs)) continue;
-    if (!isDownloadSubpage(abs) && !isGateOrDirectUrl(abs)) continue;
+    if (!isDownloadSubpage(abs) && !isRealBinaryOrGateUrl(abs)) continue;
 
     const label = stripTags(m[2] || "") || abs;
-    if (/^(?:download|home|apps|games|news|dmca|privacy|about|contact)$/i.test(label) && !isGateOrDirectUrl(abs)) {
+    if (/^(?:download|home|apps|games|news|dmca|privacy|about|contact)$/i.test(label) && !isRealBinaryOrGateUrl(abs)) {
       continue;
     }
 
@@ -297,93 +284,64 @@ function parseVariantRowsFromHtml(html = "", pageUrl = "", fallbackVersion = nul
       version: vVer,
       size: vSize,
       url: abs,
-      directUrl: isGateOrDirectUrl(abs) ? abs : null
+      directUrl: isRealBinaryOrGateUrl(abs) ? abs : null
     });
   }
 
   return rows;
 }
 
-async function fullScrapeDownloadChain(downloadPageUrl, refererUrl, fallbackTitle, fallbackVersion, fallbackSize) {
-  const visitedPages = new Set();
-  const allDirectOrGate = new Set();
-  const allSubPages = new Set();
-  const rawHints = new Set();
+async function resolveDownloadInfo(downloadPageUrl, refererUrl, fallbackTitle, fallbackVersion, fallbackSize) {
+  const visited = new Set();
+  const realLinks = new Set();
+  const subPages = new Set();
   let variants = [];
 
   if (downloadPageUrl) {
-    visitedPages.add(downloadPageUrl);
-    const rootPage = await fetchHtml(downloadPageUrl, refererUrl || BASE_URL, 1);
+    const cleanRoot = stripHash(downloadPageUrl);
+    visited.add(cleanRoot);
+    const rootPage = await fetchHtml(cleanRoot, refererUrl || BASE_URL, 1);
     if (rootPage.ok) {
-      variants = parseVariantRowsFromHtml(rootPage.html, rootPage.finalUrl || downloadPageUrl, fallbackVersion, fallbackSize);
-      const rootLinks = extractAllLinksFromHtml(rootPage.html, rootPage.finalUrl || downloadPageUrl);
-      rootLinks.directOrGate.forEach(u => allDirectOrGate.add(u));
-      rootLinks.subPages.forEach(u => allSubPages.add(u));
-      rootLinks.hints.forEach(h => rawHints.add(h));
+      const base = stripHash(rootPage.finalUrl || cleanRoot);
+      variants = parseVariantRowsFromHtml(rootPage.html, base, fallbackVersion, fallbackSize);
+      const rootLinks = extractRealLinksFromHtml(rootPage.html, base);
+      rootLinks.realLinks.forEach(u => realLinks.add(u));
+      rootLinks.subPages.forEach(u => subPages.add(u));
     }
   }
 
   for (const v of variants) {
-    if (isDownloadSubpage(v.url)) {
-      allSubPages.add(v.url);
-    } else if (isGateOrDirectUrl(v.url)) {
-      allDirectOrGate.add(v.url);
+    if (isRealBinaryOrGateUrl(v.url)) {
+      realLinks.add(v.url);
+    } else if (isDownloadSubpage(v.url)) {
+      subPages.add(v.url);
     }
   }
 
-  const subQueue = [...allSubPages].slice(0, 10);
-  for (const subUrl of subQueue) {
-    if (visitedPages.has(subUrl)) continue;
-    visitedPages.add(subUrl);
+  for (const subUrl of [...subPages].slice(0, 8)) {
+    if (visited.has(subUrl)) continue;
+    visited.add(subUrl);
 
     const subRes = await fetchHtml(subUrl, downloadPageUrl || BASE_URL, 1);
     if (!subRes.ok) continue;
 
-    const extracted = extractAllLinksFromHtml(subRes.html, subRes.finalUrl || subUrl);
-    extracted.directOrGate.forEach(u => allDirectOrGate.add(u));
-    extracted.hints.forEach(h => rawHints.add(h));
+    const base = stripHash(subRes.finalUrl || subUrl);
+    const extracted = extractRealLinksFromHtml(subRes.html, base);
+    extracted.realLinks.forEach(u => realLinks.add(u));
 
-    const firstFound =
-      extracted.directOrGate.find(isDirectApkUrl) ||
-      extracted.directOrGate[0] ||
-      null;
-
-    if (firstFound) {
+    const foundDirect = extracted.realLinks[0] || null;
+    if (foundDirect) {
       const targetVar = variants.find(v => v.url === subUrl);
-      if (targetVar && !targetVar.directUrl) {
-        targetVar.directUrl = firstFound;
-      }
-      if (!variants.some(v => v.url === firstFound)) {
-        variants.push({
-          name: /openmods\.org/i.test(firstFound) ? "OpenMods Mirror" : "Direct APK",
-          version: extractVersion(firstFound) || fallbackVersion || null,
-          size: normalizeSize(firstFound) || fallbackSize || null,
-          url: firstFound,
-          directUrl: firstFound
-        });
-      }
+      if (targetVar) targetVar.directUrl = foundDirect;
     }
   }
 
-  for (const dUrl of allDirectOrGate) {
-    if (!variants.some(v => v.url === dUrl || v.directUrl === dUrl)) {
-      variants.push({
-        name: /openmods\.org/i.test(dUrl) ? "OpenMods Mirror" : "Direct APK",
-        version: extractVersion(dUrl) || fallbackVersion || null,
-        size: normalizeSize(dUrl) || fallbackSize || null,
-        url: dUrl,
-        directUrl: dUrl
-      });
-    }
-  }
-
-  const allLinks = [...allDirectOrGate];
+  const allReal = [...realLinks];
   const priorityUrl =
-    allLinks.find(u => /download\.liteapks\.dev/i.test(u)) ||
-    allLinks.find(u => /apk\.liteapks\.dev/i.test(u)) ||
-    allLinks.find(u => /\.(?:apk|xapk|apks|zip|rar|7z)(?:[?#]|$)/i.test(u)) ||
-    allLinks.find(u => /dl\.openmods\.org\/go\//i.test(u)) ||
-    variants.find(v => v.directUrl)?.directUrl ||
+    allReal.find(u => /download\.liteapks\.dev/i.test(u)) ||
+    allReal.find(u => /apk\.liteapks\.dev/i.test(u)) ||
+    allReal.find(u => /\.(?:apk|xapk|apks|zip|rar|7z)(?:[?#]|$)/i.test(u)) ||
+    allReal.find(u => /dl\.openmods\.org\/go\//i.test(u)) ||
     null;
 
   return {
@@ -393,8 +351,7 @@ async function fullScrapeDownloadChain(downloadPageUrl, refererUrl, fallbackTitl
     directUrl: priorityUrl,
     dl: priorityUrl,
     downloadUrl: priorityUrl,
-    allLinks,
-    rawHints: [...rawHints].slice(0, 40),
+    allLinks: allReal,
     variants,
     downloads: variants
   };
@@ -402,7 +359,7 @@ async function fullScrapeDownloadChain(downloadPageUrl, refererUrl, fallbackTitl
 
 async function resolveGameByQuery(q = "", explicitUrl = "") {
   if (explicitUrl && /^https?:\/\//i.test(explicitUrl)) {
-    return { url: explicitUrl, title: q || "Mod APK" };
+    return { url: stripHash(explicitUrl), title: q || "Mod APK" };
   }
 
   const query = String(q || "").trim();
@@ -513,7 +470,7 @@ export default {
         }
 
         const matched = await resolveGameByQuery(q, urlParam);
-        const gamePageUrl = matched?.url || urlParam;
+        const gamePageUrl = stripHash(matched?.url || urlParam || "");
         if (!gamePageUrl) {
           return jsonResp({ creator: CREATOR, ok: false, query: q, error: "App/Game not found" }, 404);
         }
@@ -529,7 +486,7 @@ export default {
         const baseVer = gameInfo.version || matched?.version || null;
         const baseSize = gameInfo.size || matched?.size || null;
 
-        const dlResult = await fullScrapeDownloadChain(
+        const dlResult = await resolveDownloadInfo(
           downloadPageUrl,
           gamePage.finalUrl || gamePageUrl,
           baseTitle,
@@ -543,7 +500,7 @@ export default {
           source: BASE_URL,
           endpoint: "/dl",
           query: q,
-          gamePageUrl: gamePage.finalUrl || gamePageUrl,
+          gamePageUrl: stripHash(gamePage.finalUrl || gamePageUrl),
           downloadPageUrl,
           ...dlResult
         });
