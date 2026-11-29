@@ -74,6 +74,7 @@ function stripTags(html = "") {
 
 function cleanTitle(raw = "") {
   const t = stripTags(raw)
+    .replace(/^Download:\s*/i, "")
     .replace(/^Download\s+/i, "")
     .replace(/\s+APK\s+Download.*$/i, "")
     .replace(/\s+MOD\s+APK.*$/i, "")
@@ -117,7 +118,7 @@ function isValidItem(title = "", urlStr = "") {
     const p = u.pathname.replace(/^\/+|\/+$/g, "").toLowerCase();
     const slug = p.replace(/\.html$/i, "");
     if (BLOCKED_SLUGS.has(p) || BLOCKED_SLUGS.has(slug)) return false;
-    if (/^(?:games|apps|news|browse|category|tag|page|search)(?:\/|$)/i.test(p)) return false;
+    if (/^(?:games|apps|news|browse|category|tag|page|search|download)(?:\/|$)/i.test(p)) return false;
     if (/\.(?:jpg|jpeg|png|webp|gif|css|js|svg|ico|xml|json|apk|xapk|zip)$/i.test(p)) return false;
     return /^[a-z0-9-]+(?:\.html)?$/i.test(p);
   } catch (_) {
@@ -275,7 +276,7 @@ function parseItemInfo(html, pageUrl) {
   for (const m of html.matchAll(/<img[^>]+(?:data-src|data-lazy-src|src)=["']([^"']+)["']/gi)) {
     const abs = toAbsUrl(m[1], pageUrl);
     if (!abs) continue;
-    if (/\/wp-content\/uploads\//i.test(abs) && !/(?:android\.ico|favicon|avatar|logo|icon)/i.test(abs)) {
+    if (/\/wp-content\/uploads\//i.test(abs) && !/(?:android\.ico|favicon|avatar|logo|icon|150x150)/i.test(abs)) {
       ssSet.add(abs);
     }
   }
@@ -295,19 +296,47 @@ function parseItemInfo(html, pageUrl) {
   };
 }
 
-function parseItemDownloads(html, pageUrl, titleFallback = "", sizeFallback = null) {
+function extractVariantLinksFromDownloadPage(dlHtml, dlPageUrl, fallbackSize = null) {
+  const variants = [];
+  const seen = new Set();
+
+  for (const m of dlHtml.matchAll(/<a[^>]+href=["']([^"']+)["'][^>]*>([\s\S]*?)<\/a>/gi)) {
+    const abs = toAbsUrl(m[1], dlPageUrl);
+    if (!abs || seen.has(abs) || abs === dlPageUrl) continue;
+
+    const label = stripTags(m[2] || "");
+    const isVariantPage = /\/download\/[^/?#]+\/\d+(?:[/?#]|$)/i.test(abs);
+    const isDirectFile = /\.(?:apk|xapk|apks|zip|rar|7z|obb)(?:[?#]|$)/i.test(abs);
+
+    if (!isVariantPage && !isDirectFile) continue;
+
+    seen.add(abs);
+    const size = extractSize(label) || fallbackSize || null;
+    variants.push({
+      name: label || (isDirectFile ? "Direct APK" : "Download Variant"),
+      ...(size ? { size } : {}),
+      url: abs,
+    });
+  }
+
+  return variants;
+}
+
+async function parseItemDownloads(html, pageUrl, titleFallback = "", sizeFallback = null) {
   const downloads = [];
   const seen = new Set();
+  let dlPageUrl = null;
 
   for (const m of html.matchAll(/<a[^>]+href=["']([^"']+)["'][^>]*>([\s\S]*?)<\/a>/gi)) {
     const abs = toAbsUrl(m[1], pageUrl);
-    if (!abs || seen.has(abs)) continue;
-    if (abs === pageUrl) continue;
+    if (!abs || seen.has(abs) || abs === pageUrl) continue;
 
     const label = stripTags(m[2] || "");
+    const isDownloadSubpage = /\/download\/[^/?#]+(?:\/|$|\?)/i.test(abs);
     const looksLikeDl =
+      isDownloadSubpage ||
       /\bdownload\b/i.test(label) ||
-      /\/download(?:\/|$|\?)|\/dl(?:\/|$|\?)|\/get(?:\/|$|\?)/i.test(abs) ||
+      /\/dl(?:\/|$|\?)|\/get(?:\/|$|\?)/i.test(abs) ||
       /\.(?:apk|xapk|apks|zip|rar|7z)(?:[?#]|$)/i.test(abs);
 
     if (!looksLikeDl) continue;
@@ -315,6 +344,8 @@ function parseItemDownloads(html, pageUrl, titleFallback = "", sizeFallback = nu
 
     seen.add(abs);
     const size = extractSize(label) || sizeFallback || null;
+    if (!dlPageUrl && isDownloadSubpage) dlPageUrl = abs;
+
     downloads.push({
       name: label || "Download APK",
       ...(size ? { size } : {}),
@@ -322,11 +353,49 @@ function parseItemDownloads(html, pageUrl, titleFallback = "", sizeFallback = nu
     });
   }
 
-  const dl = downloads[0]?.url || null;
+  // If a /download/<slug> page was found, fetch it to extract /download/<slug>/1, /2 variants
+  if (dlPageUrl) {
+    try {
+      const { html: dlHtml, finalUrl } = await fetchHtml(dlPageUrl);
+      const variants = extractVariantLinksFromDownloadPage(dlHtml, finalUrl, sizeFallback);
+      if (variants.length > 0) {
+        const merged = [];
+        const mSeen = new Set();
+        for (const v of variants) {
+          if (!mSeen.has(v.url)) {
+            mSeen.add(v.url);
+            merged.push(v);
+          }
+        }
+        for (const d of downloads) {
+          if (!mSeen.has(d.url)) {
+            mSeen.add(d.url);
+            merged.push(d);
+          }
+        }
+
+        const primaryUrl = merged[0]?.url || dlPageUrl;
+        const primarySize = merged.find((d) => d.size)?.size || sizeFallback || null;
+
+        return {
+          gamePageUrl: pageUrl,
+          downloadPageUrl: dlPageUrl,
+          title: titleFallback || null,
+          ...(primarySize ? { size: primarySize } : {}),
+          dl: primaryUrl,
+          downloadUrl: primaryUrl,
+          downloads: merged,
+        };
+      }
+    } catch (_) {}
+  }
+
+  const dl = dlPageUrl || downloads[0]?.url || null;
   const primarySize = downloads.find((d) => d.size)?.size || sizeFallback || null;
 
   return {
     gamePageUrl: pageUrl,
+    ...(dlPageUrl ? { downloadPageUrl: dlPageUrl } : {}),
     title: titleFallback || null,
     ...(primarySize ? { size: primarySize } : {}),
     dl,
@@ -426,7 +495,7 @@ export default {
 
         const resolved = await resolveItemPage(input);
         const info = parseItemInfo(resolved.html, resolved.url);
-        const dlInfo = parseItemDownloads(resolved.html, resolved.url, info.title, info.size || null);
+        const dlInfo = await parseItemDownloads(resolved.html, resolved.url, info.title, info.size || null);
 
         return jsonResponse({
           creator: CREATOR,
