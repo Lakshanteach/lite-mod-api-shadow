@@ -2,19 +2,37 @@ const LITE_ORIGIN = "https://liteapks.com";
 
 const CREATOR = "👨‍💻 SHADOW MOVIE X MAIN OWNER 👨‍💻";
 
-const IGNORED_PATHS = new Set([
+const BLOCKED_SLUGS = new Set([
   "",
   "/",
-  "/apps",
-  "/games",
-  "/news",
-  "/browse",
-  "/faq.html",
-  "/dmca.html",
-  "/privacy-policy.html",
-  "/terms-of-use.html",
-  "/contact.html",
-  "/about.html",
+  "browse-apps-games",
+  "about-liteapks-team",
+  "advertiser",
+  "contact",
+  "modding-job",
+  "modding-required",
+  "report",
+  "dmca",
+  "privacy-policy",
+  "terms-of-use",
+  "faq",
+  "about",
+]);
+
+const BLOCKED_TITLES = new Set([
+  "browse",
+  "about us",
+  "advertiser",
+  "contact",
+  "modding job",
+  "modding required",
+  "report",
+  "dmca",
+  "privacy policy",
+  "terms of use",
+  "games",
+  "apps",
+  "news",
 ]);
 
 const DEFAULT_HEADERS = {
@@ -42,6 +60,8 @@ function decodeHtml(str = "") {
     .replace(/&lt;/gi, "<")
     .replace(/&gt;/gi, ">")
     .replace(/&nbsp;/gi, " ")
+    .replace(/&bull;/gi, "•")
+    .replace(/&starf;/gi, "★")
     .trim();
 }
 
@@ -55,6 +75,7 @@ function cleanTitle(raw = "") {
   const t = stripTags(raw)
     .replace(/^Download\s+/i, "")
     .replace(/\s+APK\s+Download.*$/i, "")
+    .replace(/\s+MOD\s+APK.*$/i, "")
     .replace(/\s+for\s+Android.*$/i, "")
     .replace(/\s*\|\s*LITEAPKS.*$/i, "")
     .replace(/\s*-\s*LITEAPKS.*$/i, "")
@@ -84,15 +105,20 @@ function extractSize(text = "") {
   return raw.replace(/(GB|MB|KB)$/, " $1");
 }
 
-function isItemPageUrl(urlStr = "") {
+function isValidItem(title = "", urlStr = "") {
+  const cleanT = cleanTitle(title);
+  if (!cleanT || cleanT.length < 2 || cleanT.length > 140) return false;
+  if (BLOCKED_TITLES.has(cleanT.toLowerCase())) return false;
+
   try {
     const u = new URL(urlStr);
     if (!/(^|\.)liteapks\.com$/i.test(u.hostname)) return false;
-    const p = u.pathname.toLowerCase().replace(/\/+$/, "") || "/";
-    if (IGNORED_PATHS.has(p)) return false;
-    if (/^\/(?:games|apps|news|browse|category|tag|page)(?:\/|$)/i.test(p)) return false;
-    if (/\.(?:jpg|jpeg|png|webp|gif|css|js|svg|ico|xml|json)$/i.test(p)) return false;
-    return /^\/[a-z0-9-]+(?:\.html)?$/i.test(p);
+    const p = u.pathname.replace(/^\/+|\/+$/g, "").toLowerCase();
+    const slug = p.replace(/\.html$/i, "");
+    if (BLOCKED_SLUGS.has(p) || BLOCKED_SLUGS.has(slug)) return false;
+    if (/^(?:games|apps|news|browse|category|tag|page|search)(?:\/|$)/i.test(p)) return false;
+    if (/\.(?:jpg|jpeg|png|webp|gif|css|js|svg|ico|xml|json|apk|xapk|zip)$/i.test(p)) return false;
+    return /^[a-z0-9-]+(?:\.html)?$/i.test(p);
   } catch (_) {
     return false;
   }
@@ -116,15 +142,18 @@ function parseSearchResults(html, baseUrl = LITE_ORIGIN) {
 
   for (const m of html.matchAll(/<a[^>]+href=["']([^"']+)["'][^>]*>([\s\S]*?)<\/a>/gi)) {
     const absUrl = toAbsUrl(m[1], baseUrl);
-    if (!absUrl || !isItemPageUrl(absUrl) || seen.has(absUrl)) continue;
+    if (!absUrl || seen.has(absUrl)) continue;
 
     const inner = m[2] || "";
     const titleAttr = inner.match(/(?:title|alt)=["']([^"']{2,160})["']/i);
     const title = cleanTitle(titleAttr?.[1] || inner);
-    if (!title || title.length < 2 || title.length > 140) continue;
+
+    if (!isValidItem(title, absUrl)) continue;
 
     const imgMatch = inner.match(/<img[^>]+(?:data-src|data-lazy-src|src)=["']([^"']+)["']/i);
-    const image = imgMatch ? toAbsUrl(imgMatch[1], baseUrl) : null;
+    let image = imgMatch ? toAbsUrl(imgMatch[1], baseUrl) : null;
+    if (image && /android\.ico|favicon|logo/i.test(image)) image = null;
+
     const size = extractSize(inner);
 
     seen.add(absUrl);
@@ -139,50 +168,63 @@ function parseSearchResults(html, baseUrl = LITE_ORIGIN) {
   return results;
 }
 
-async function resolveItemPage(queryOrUrl) {
-  const trimmed = String(queryOrUrl || "").trim();
-  if (/^https?:\/\//i.test(trimmed) && isItemPageUrl(trimmed)) {
-    const { html, finalUrl } = await fetchHtml(trimmed);
-    return { url: finalUrl, html };
-  }
+function pickBestMatch(list = [], query = "") {
+  if (!Array.isArray(list) || list.length === 0) return null;
+  const qLower = String(query || "").trim().toLowerCase();
+  if (!qLower || qLower === "new") return list[0];
 
+  const exact = list.find((it) => it.title.toLowerCase() === qLower);
+  if (exact) return exact;
+
+  const starts = list.find((it) => it.title.toLowerCase().startsWith(qLower));
+  if (starts) return starts;
+
+  const includes = list.find((it) => it.title.toLowerCase().includes(qLower));
+  if (includes) return includes;
+
+  return list[0];
+}
+
+async function searchLiteApks(query) {
+  const trimmed = String(query || "").trim();
   if (trimmed.toLowerCase() === "new") {
     const { html, finalUrl } = await fetchHtml(`${LITE_ORIGIN}/games/page/1`);
-    const list = parseSearchResults(html, finalUrl);
-    if (!list.length) throw new Error("Could not load new games from LiteAPKs");
-    const page = await fetchHtml(list[0].url);
-    return { url: page.finalUrl, html: page.html };
+    return parseSearchResults(html, finalUrl);
   }
 
-  const searchCandidates = [
+  const candidates = [
     `${LITE_ORIGIN}/?s=${encodeURIComponent(trimmed)}`,
     `${LITE_ORIGIN}/search/${encodeURIComponent(trimmed)}`,
   ];
 
-  let list = [];
-  for (const sUrl of searchCandidates) {
+  for (const sUrl of candidates) {
     try {
       const { html, finalUrl } = await fetchHtml(sUrl);
       const parsed = parseSearchResults(html, finalUrl);
-      if (parsed.length > 0) {
-        list = parsed;
-        break;
-      }
+      if (parsed.length > 0) return parsed;
     } catch (_) {}
   }
 
-  if (!list.length) {
-    const { html, finalUrl } = await fetchHtml(`${LITE_ORIGIN}/games/page/1`);
-    const allGames = parseSearchResults(html, finalUrl);
-    const qLower = trimmed.toLowerCase();
-    list = allGames.filter((g) => g.title.toLowerCase().includes(qLower));
+  const { html, finalUrl } = await fetchHtml(`${LITE_ORIGIN}/games/page/1`);
+  const allGames = parseSearchResults(html, finalUrl);
+  const qLower = trimmed.toLowerCase();
+  return allGames.filter((g) => g.title.toLowerCase().includes(qLower));
+}
+
+async function resolveItemPage(queryOrUrl) {
+  const trimmed = String(queryOrUrl || "").trim();
+  if (/^https?:\/\//i.test(trimmed) && isValidItem("Item", trimmed)) {
+    const { html, finalUrl } = await fetchHtml(trimmed);
+    return { url: finalUrl, html };
   }
 
+  const list = await searchLiteApks(trimmed);
   if (!list.length) {
     throw new Error(`No item found for query: ${trimmed}`);
   }
 
-  const page = await fetchHtml(list[0].url);
+  const best = pickBestMatch(list, trimmed);
+  const page = await fetchHtml(best.url);
   return { url: page.finalUrl, html: page.html };
 }
 
@@ -194,20 +236,21 @@ function parseItemInfo(html, pageUrl) {
   const title = cleanTitle(h1Match?.[1] || ogTitle?.[1] || titleTag?.[1] || "");
 
   const ogImg = html.match(/<meta[^>]+property=["']og:image["'][^>]+content=["']([^"']+)["']/i);
-  const firstImg = html.match(/<img[^>]+(?:data-src|data-lazy-src|src)=["']([^"']+)["']/i);
-  const image = toAbsUrl(ogImg?.[1] || firstImg?.[1] || "", pageUrl);
+  const postImg = html.match(/<img[^>]+(?:data-src|data-lazy-src|src)=["']([^"']*\/wp-content\/uploads\/[^"']+)["']/i);
+  let image = toAbsUrl(ogImg?.[1] || postImg?.[1] || "", pageUrl);
+  if (image && /android\.ico|favicon/i.test(image)) image = null;
 
   const metaDesc = html.match(/<meta[^>]+name=["']description["'][^>]+content=["']([^"']+)["']/i);
   const descMatch = html.match(/<div[^>]*class="[^"]*(?:description|content|entry|post)[^"]*"[^>]*>([\s\S]*?)<\/div>/i);
   const description = stripTags(descMatch?.[1] || metaDesc?.[1] || "");
 
-  const size = extractSize(stripTags(html));
+  const size = extractSize(stripTags(h1Match?.[1] || "") + " " + description);
 
   const ssSet = new Set();
   for (const m of html.matchAll(/<img[^>]+(?:data-src|data-lazy-src|src)=["']([^"']+)["']/gi)) {
     const abs = toAbsUrl(m[1], pageUrl);
     if (!abs) continue;
-    if (/(?:screenshot|screen|gallery|img|upload)/i.test(abs) && !/(?:logo|icon|avatar|favicon)/i.test(abs)) {
+    if (/\/wp-content\/uploads\//i.test(abs) && !/(?:android\.ico|favicon|avatar|logo|icon)/i.test(abs)) {
       ssSet.add(abs);
     }
   }
@@ -234,26 +277,27 @@ function parseItemDownloads(html, pageUrl, titleFallback = "", sizeFallback = nu
   for (const m of html.matchAll(/<a[^>]+href=["']([^"']+)["'][^>]*>([\s\S]*?)<\/a>/gi)) {
     const abs = toAbsUrl(m[1], pageUrl);
     if (!abs || seen.has(abs)) continue;
+    if (abs === pageUrl) continue;
 
     const label = stripTags(m[2] || "");
     const looksLikeDl =
       /\bdownload\b/i.test(label) ||
-      /\/download\b|\bdl\b|\/get\b/i.test(abs) ||
+      /\/download(?:\/|$|\?)|\/dl(?:\/|$|\?)|\/get(?:\/|$|\?)/i.test(abs) ||
       /\.(?:apk|xapk|apks|zip|rar|7z)(?:[?#]|$)/i.test(abs);
 
     if (!looksLikeDl) continue;
-    if (/\/(?:games|apps|news|browse|faq|dmca|privacy)/i.test(abs)) continue;
+    if (isValidItem(label, abs)) continue;
 
     seen.add(abs);
     const size = extractSize(label) || sizeFallback || null;
     downloads.push({
-      name: label || "Download",
+      name: label || "Download APK",
       ...(size ? { size } : {}),
       url: abs,
     });
   }
 
-  const dl = downloads[0]?.url || pageUrl;
+  const dl = downloads[0]?.url || null;
   const primarySize = downloads.find((d) => d.size)?.size || sizeFallback || null;
 
   return {
@@ -315,34 +359,8 @@ export default {
           return jsonResponse({ creator: CREATOR, ok: false, error: "Missing query parameter 'q'" }, 400);
         }
 
+        const results = await searchLiteApks(q);
         const isNew = q.toLowerCase() === "new";
-        let results = [];
-
-        if (isNew) {
-          const { html, finalUrl } = await fetchHtml(`${LITE_ORIGIN}/games/page/1`);
-          results = parseSearchResults(html, finalUrl);
-        } else {
-          const searchCandidates = [
-            `${LITE_ORIGIN}/?s=${encodeURIComponent(q)}`,
-            `${LITE_ORIGIN}/search/${encodeURIComponent(q)}`,
-          ];
-          for (const sUrl of searchCandidates) {
-            try {
-              const { html, finalUrl } = await fetchHtml(sUrl);
-              const parsed = parseSearchResults(html, finalUrl);
-              if (parsed.length > 0) {
-                results = parsed;
-                break;
-              }
-            } catch (_) {}
-          }
-          if (results.length === 0) {
-            const { html, finalUrl } = await fetchHtml(`${LITE_ORIGIN}/games/page/1`);
-            const allGames = parseSearchResults(html, finalUrl);
-            const qLower = q.toLowerCase();
-            results = allGames.filter((g) => g.title.toLowerCase().includes(qLower));
-          }
-        }
 
         return jsonResponse({
           creator: CREATOR,
