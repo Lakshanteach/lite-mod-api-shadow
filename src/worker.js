@@ -41,6 +41,7 @@ const DEFAULT_HEADERS = {
   Accept:
     "text/html,application/xhtml+xml,application/xml;q=0.9,image/avif,image/webp,image/apng,*/*;q=0.8",
   "Accept-Language": "en-US,en;q=0.9",
+  "Cache-Control": "no-cache",
   Referer: `${LITE_ORIGIN}/`,
 };
 
@@ -125,15 +126,22 @@ function isValidItem(title = "", urlStr = "") {
 }
 
 async function fetchHtml(url) {
-  const res = await fetch(url, {
-    headers: DEFAULT_HEADERS,
-    redirect: "follow",
-  });
-  if (!res.ok) {
-    throw new Error(`Upstream HTTP ${res.status} for ${url}`);
+  const controller = new AbortController();
+  const timer = setTimeout(() => controller.abort(), 12000);
+  try {
+    const res = await fetch(url, {
+      headers: DEFAULT_HEADERS,
+      redirect: "follow",
+      signal: controller.signal,
+    });
+    if (!res.ok) {
+      throw new Error(`Upstream HTTP ${res.status} for ${url}`);
+    }
+    const html = await res.text();
+    return { html, finalUrl: res.url || url };
+  } finally {
+    clearTimeout(timer);
   }
-  const html = await res.text();
-  return { html, finalUrl: res.url || url };
 }
 
 function parseSearchResults(html, baseUrl = LITE_ORIGIN) {
@@ -187,28 +195,45 @@ function pickBestMatch(list = [], query = "") {
 
 async function searchLiteApks(query) {
   const trimmed = String(query || "").trim();
-  if (trimmed.toLowerCase() === "new") {
-    const { html, finalUrl } = await fetchHtml(`${LITE_ORIGIN}/games/page/1`);
-    return parseSearchResults(html, finalUrl);
-  }
+  const isNew = trimmed.toLowerCase() === "new";
 
-  const candidates = [
-    `${LITE_ORIGIN}/?s=${encodeURIComponent(trimmed)}`,
-    `${LITE_ORIGIN}/search/${encodeURIComponent(trimmed)}`,
-  ];
+  const pagesToTry = isNew
+    ? [`${LITE_ORIGIN}/games/page/1`, `${LITE_ORIGIN}/`]
+    : [
+        `${LITE_ORIGIN}/?s=${encodeURIComponent(trimmed)}`,
+        `${LITE_ORIGIN}/search/${encodeURIComponent(trimmed)}`,
+        `${LITE_ORIGIN}/games/page/1`,
+      ];
 
-  for (const sUrl of candidates) {
+  let fallbackAll = [];
+
+  for (const target of pagesToTry) {
     try {
-      const { html, finalUrl } = await fetchHtml(sUrl);
+      const { html, finalUrl } = await fetchHtml(target);
       const parsed = parseSearchResults(html, finalUrl);
-      if (parsed.length > 0) return parsed;
+      if (parsed.length === 0) continue;
+
+      if (isNew) {
+        return parsed;
+      }
+
+      if (target.includes("?s=") || target.includes("/search/")) {
+        return parsed;
+      }
+
+      fallbackAll = parsed;
+      const qLower = trimmed.toLowerCase();
+      const matched = parsed.filter((g) => g.title.toLowerCase().includes(qLower));
+      if (matched.length > 0) return matched;
     } catch (_) {}
   }
 
-  const { html, finalUrl } = await fetchHtml(`${LITE_ORIGIN}/games/page/1`);
-  const allGames = parseSearchResults(html, finalUrl);
-  const qLower = trimmed.toLowerCase();
-  return allGames.filter((g) => g.title.toLowerCase().includes(qLower));
+  if (!isNew && fallbackAll.length > 0) {
+    const qLower = trimmed.toLowerCase();
+    return fallbackAll.filter((g) => g.title.toLowerCase().includes(qLower));
+  }
+
+  return [];
 }
 
 async function resolveItemPage(queryOrUrl) {
