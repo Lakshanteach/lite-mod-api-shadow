@@ -101,10 +101,19 @@ function extractSize(text = "") {
   const m = String(text || "").match(/(\d+(?:\.\d+)?\s*(?:GB|MB|KB|G|M|K))\b/i);
   if (!m) return null;
   const raw = m[1].replace(/\s+/g, "").toUpperCase();
+  if (/^0(?:\.0+)?(?:GB|MB|KB|G|M|K)$/.test(raw)) return null;
   if (raw.endsWith("G")) return `${raw.slice(0, -1)} GB`;
   if (raw.endsWith("M")) return `${raw.slice(0, -1)} MB`;
   if (raw.endsWith("K")) return `${raw.slice(0, -1)} KB`;
   return raw.replace(/(GB|MB|KB)$/, " $1");
+}
+
+function extractVersion(text = "") {
+  const m = String(text || "").match(/\bv?(\d+(?:\.\d+){1,4}(?:[-._a-zA-Z0-9]+)?)\b/i);
+  if (!m) return null;
+  const ver = m[1].trim();
+  if (!/^\d+(?:\.\d+){1,4}/.test(ver)) return null;
+  return ver;
 }
 
 function isValidItem(title = "", urlStr = "") {
@@ -164,11 +173,13 @@ function parseSearchResults(html, baseUrl = LITE_ORIGIN) {
     if (image && /android\.ico|favicon|logo/i.test(image)) image = null;
 
     const size = extractSize(inner);
+    const version = extractVersion(inner);
 
     seen.add(absUrl);
     results.push({
       title,
-      ...(size && size !== "0 MB" ? { size } : {}),
+      ...(version ? { version } : {}),
+      ...(size ? { size } : {}),
       url: absUrl,
       image,
     });
@@ -254,7 +265,9 @@ function parseItemInfo(html, pageUrl) {
   const ogTitle = html.match(/<meta[^>]+property=["']og:title["'][^>]+content=["']([^"']+)["']/i);
   const titleTag = html.match(/<title[^>]*>([\s\S]*?)<\/title>/i);
 
-  const title = cleanTitle(h1Match?.[1] || ogTitle?.[1] || titleTag?.[1] || "");
+  const rawTitle = h1Match?.[1] || ogTitle?.[1] || titleTag?.[1] || "";
+  const title = cleanTitle(rawTitle);
+  const version = extractVersion(rawTitle) || null;
 
   const ogImg = html.match(/<meta[^>]+property=["']og:image["'][^>]+content=["']([^"']+)["']/i);
   const postImg = html.match(/<img[^>]+(?:data-src|data-lazy-src|src)=["']([^"']*\/wp-content\/uploads\/[^"']+)["']/i);
@@ -265,7 +278,7 @@ function parseItemInfo(html, pageUrl) {
   const descMatch = html.match(/<div[^>]*class="[^"]*(?:description|content|entry|post)[^"]*"[^>]*>([\s\S]*?)<\/div>/i);
   const description = stripTags(descMatch?.[1] || metaDesc?.[1] || "");
 
-  const size = extractSize(stripTags(h1Match?.[1] || "") + " " + description);
+  const size = extractSize(stripTags(rawTitle) + " " + description);
 
   const ssSet = new Set();
   for (const m of html.matchAll(/<img[^>]+(?:data-src|data-lazy-src|src)=["']([^"']+)["']/gi)) {
@@ -282,7 +295,8 @@ function parseItemInfo(html, pageUrl) {
   return {
     url: pageUrl,
     title,
-    ...(size && size !== "0 MB" ? { size } : {}),
+    ...(version ? { version } : {}),
+    ...(size ? { size } : {}),
     description,
     image,
     screenshots,
@@ -297,7 +311,7 @@ function extractDirectBinaryUrls(html = "", baseUrl = LITE_ORIGIN) {
   const unescaped = String(html || "").replace(/\\\//g, "/").replace(/&amp;/gi, "&");
 
   for (const m of unescaped.matchAll(/https?:\/\/[^\s"'<>`\\)]+/gi)) {
-    const raw = m[0].trim();
+    const raw = m[0].trim().replace(/[,;]+$/, "");
     if (seen.has(raw)) continue;
     if (
       /download\.liteapks\.dev/i.test(raw) ||
@@ -323,7 +337,7 @@ function extractDirectBinaryUrls(html = "", baseUrl = LITE_ORIGIN) {
   return found;
 }
 
-function extractVariantLinksFromDownloadPage(dlHtml, dlPageUrl, fallbackSize = null) {
+function extractVariantLinksFromDownloadPage(dlHtml, dlPageUrl, fallbackVersion = null, fallbackSize = null) {
   const variants = [];
   const seen = new Set();
 
@@ -341,9 +355,16 @@ function extractVariantLinksFromDownloadPage(dlHtml, dlPageUrl, fallbackSize = n
 
     seen.add(abs);
     const size = extractSize(label) || fallbackSize || null;
+    const version = extractVersion(label) || fallbackVersion || null;
+    const cleanName = label
+      .replace(/^DOWNLOAD\s+APK\s*/i, "")
+      .replace(/\s*\|\s*\d+(?:\.\d+)?\s*(?:GB|MB|KB)\s*$/i, "")
+      .trim() || (isDirectFile ? "Direct APK" : "Download Variant");
+
     variants.push({
-      name: label || (isDirectFile ? "Direct APK" : "Download Variant"),
-      ...(size && size !== "0 MB" ? { size } : {}),
+      name: cleanName,
+      ...(version ? { version } : {}),
+      ...(size ? { size } : {}),
       url: abs,
     });
   }
@@ -351,7 +372,7 @@ function extractVariantLinksFromDownloadPage(dlHtml, dlPageUrl, fallbackSize = n
   return variants;
 }
 
-async function parseItemDownloads(html, pageUrl, titleFallback = "", sizeFallback = null) {
+async function parseItemDownloads(html, pageUrl, titleFallback = "", versionFallback = null, sizeFallback = null) {
   const downloads = [];
   const seen = new Set();
   let dlPageUrl = null;
@@ -373,11 +394,13 @@ async function parseItemDownloads(html, pageUrl, titleFallback = "", sizeFallbac
 
     seen.add(abs);
     const size = extractSize(label) || sizeFallback || null;
+    const version = extractVersion(label) || versionFallback || null;
     if (!dlPageUrl && isDownloadSubpage) dlPageUrl = abs;
 
     downloads.push({
       name: label || "Download APK",
-      ...(size && size !== "0 MB" ? { size } : {}),
+      ...(version ? { version } : {}),
+      ...(size ? { size } : {}),
       url: abs,
     });
   }
@@ -388,14 +411,17 @@ async function parseItemDownloads(html, pageUrl, titleFallback = "", sizeFallbac
   if (dlPageUrl) {
     try {
       const { html: dlHtml, finalUrl } = await fetchHtml(dlPageUrl);
-      variants = extractVariantLinksFromDownloadPage(dlHtml, finalUrl, sizeFallback);
+      variants = extractVariantLinksFromDownloadPage(dlHtml, finalUrl, versionFallback, sizeFallback);
       directUrls.push(...extractDirectBinaryUrls(dlHtml, finalUrl));
 
-      const firstVariant = variants.find((v) => /\/download\/[^/?#]+\/\d+/i.test(v.url));
-      if (firstVariant) {
+      for (const v of variants.filter((x) => /\/download\/[^/?#]+\/\d+/i.test(x.url)).slice(0, 4)) {
         try {
-          const { html: varHtml, finalUrl: varFinal } = await fetchHtml(firstVariant.url);
-          directUrls.push(...extractDirectBinaryUrls(varHtml, varFinal));
+          const { html: varHtml, finalUrl: varFinal } = await fetchHtml(v.url);
+          const vDirects = extractDirectBinaryUrls(varHtml, varFinal);
+          if (vDirects.length > 0 && !v.directUrl) {
+            v.directUrl = vDirects[0];
+          }
+          directUrls.push(...vDirects);
         } catch (_) {}
       }
     } catch (_) {}
@@ -405,21 +431,22 @@ async function parseItemDownloads(html, pageUrl, titleFallback = "", sizeFallbac
   const merged = [];
   const mSeen = new Set();
 
+  for (const v of variants) {
+    if (!mSeen.has(v.url)) {
+      mSeen.add(v.url);
+      merged.push(v);
+    }
+  }
+
   for (const dUrl of directUrls) {
     if (!mSeen.has(dUrl)) {
       mSeen.add(dUrl);
       merged.push({
         name: "Direct APK",
-        ...(sizeFallback && sizeFallback !== "0 MB" ? { size: sizeFallback } : {}),
+        ...(versionFallback ? { version: versionFallback } : {}),
+        ...(sizeFallback ? { size: sizeFallback } : {}),
         url: dUrl,
       });
-    }
-  }
-
-  for (const v of variants) {
-    if (!mSeen.has(v.url)) {
-      mSeen.add(v.url);
-      merged.push(v);
     }
   }
 
@@ -431,20 +458,22 @@ async function parseItemDownloads(html, pageUrl, titleFallback = "", sizeFallbac
   }
 
   const directUrl = directUrls[0] || null;
-  const primaryUrl = directUrl || dlPageUrl || merged[0]?.url || null;
+  const primaryUrl = directUrl || merged[0]?.url || dlPageUrl || null;
+  const primaryVersion =
+    merged.find((d) => d.version)?.version || versionFallback || null;
   const primarySize =
-    merged.find((d) => d.size && d.size !== "0 MB")?.size ||
-    (sizeFallback && sizeFallback !== "0 MB" ? sizeFallback : null);
+    merged.find((d) => d.size)?.size || sizeFallback || null;
 
   return {
     gamePageUrl: pageUrl,
     ...(dlPageUrl ? { downloadPageUrl: dlPageUrl } : {}),
     title: titleFallback || null,
+    ...(primaryVersion ? { version: primaryVersion } : {}),
     ...(primarySize ? { size: primarySize } : {}),
     directUrl,
     dl: primaryUrl,
     downloadUrl: primaryUrl,
-    variants,
+    variants: merged,
     downloads: merged,
   };
 }
@@ -540,7 +569,13 @@ export default {
 
         const resolved = await resolveItemPage(input);
         const info = parseItemInfo(resolved.html, resolved.url);
-        const dlInfo = await parseItemDownloads(resolved.html, resolved.url, info.title, info.size || null);
+        const dlInfo = await parseItemDownloads(
+          resolved.html,
+          resolved.url,
+          info.title,
+          info.version || null,
+          info.size || null
+        );
 
         return jsonResponse({
           creator: CREATOR,
