@@ -10,7 +10,7 @@ function pickUA(seed = 0) {
   return UA_LIST[Math.abs(Number(seed) || 0) % UA_LIST.length];
 }
 
-function jsonResp(data, status = 200, extraHeaders = {}) {
+function jsonResp(data, status = 200) {
   return new Response(JSON.stringify(data, null, 2), {
     status,
     headers: {
@@ -18,8 +18,7 @@ function jsonResp(data, status = 200, extraHeaders = {}) {
       "Access-Control-Allow-Origin": "*",
       "Access-Control-Allow-Methods": "GET, OPTIONS",
       "Access-Control-Allow-Headers": "Content-Type",
-      "Cache-Control": "no-store",
-      ...extraHeaders
+      "Cache-Control": "no-store"
     }
   });
 }
@@ -49,6 +48,13 @@ function stripTags(html = "") {
   return decodeHtml(String(html || "").replace(/<[^>]+>/g, " ").replace(/\s+/g, " ")).trim();
 }
 
+function cleanTitle(str = "") {
+  return decodeHtml(str)
+    .replace(/^View\s+/i, "")
+    .replace(/\s+details$/i, "")
+    .trim();
+}
+
 function absUrl(href = "", base = BASE_URL) {
   if (!href) return null;
   const s = String(href).trim();
@@ -76,18 +82,30 @@ function normalizeSize(raw = "") {
 function extractVersion(text = "") {
   const m = String(text || "").match(/\bv?(\d+(?:\.\d+){1,4}(?:[-_\s]?[a-zA-Z0-9]+)?)\b/i);
   if (!m) return null;
-  const v = m[1].trim();
+  let v = m[1].trim().replace(/\s+\d{1,4}$/, "").trim();
   if (!v || v === "0.5" || v === "1.4") return null;
   return v;
 }
 
-function isRealDownloadUrl(u = "") {
+function isDirectApkUrl(u = "") {
   if (!u || typeof u !== "string") return false;
   return (
-    /dl\.openmods\.org\/go\//i.test(u) ||
     /(?:apk|download)\.liteapks\.dev/i.test(u) ||
     /\.(?:apk|xapk|apks|zip|rar|7z|obb)(?:[?#]|$)/i.test(u)
   );
+}
+
+function isGateOrDirectUrl(u = "") {
+  if (!u || typeof u !== "string") return false;
+  return (
+    isDirectApkUrl(u) ||
+    /dl\.openmods\.org\/go\//i.test(u)
+  );
+}
+
+function isDownloadSubpage(u = "") {
+  if (!u || typeof u !== "string") return false;
+  return /liteapks\.com\/download\/[^/?#]+(?:\/\d+)?/i.test(u);
 }
 
 async function fetchHtml(url, referer = BASE_URL, retry = 1) {
@@ -105,7 +123,7 @@ async function fetchHtml(url, referer = BASE_URL, retry = 1) {
       });
       if (res.ok) {
         const text = await res.text();
-        if (text && text.length > 200) {
+        if (text && text.length > 100) {
           return { ok: true, html: text, finalUrl: res.url || url };
         }
       }
@@ -124,7 +142,7 @@ function parseSearchResults(html = "", query = "") {
     const href = absUrl(m[1], BASE_URL);
     if (!href || !href.startsWith(BASE_URL)) continue;
     if (
-      /\/(?:category|tag|page|download|dmca|privacy|about|contact|search|wp-admin|wp-content)\b/i.test(href) ||
+      /\/(?:category|tag|page|download|dmca|privacy|about|contact|search|wp-admin|wp-content|apps|games|news|browse-apps-games|advertiser|modding-job|modding-required|report)\b/i.test(href) ||
       /\.(?:css|js|png|jpg|jpeg|webp|gif|svg|ico|xml|json)(?:[?#]|$)/i.test(href)
     ) continue;
 
@@ -133,10 +151,10 @@ function parseSearchResults(html = "", query = "") {
     const innerHtml = m[2] || "";
     const imgMatch = innerHtml.match(/<img\b[^>]*?(?:data-src|data-lazy-src|src)=["']([^"']+)["'][^>]*>/i);
     const img = imgMatch ? absUrl(imgMatch[1], BASE_URL) : null;
+    if (!img) continue;
 
     const titleAttrMatch = m[0].match(/\b(?:title|aria-label)=["']([^"']{2,140})["']/i);
-    const textTitle = stripTags(innerHtml);
-    const title = decodeHtml(titleAttrMatch?.[1] || textTitle || "");
+    const title = cleanTitle(titleAttrMatch?.[1] || stripTags(innerHtml) || "");
 
     if (!title || title.length < 2 || /^download$/i.test(title)) continue;
     if (seen.has(href)) continue;
@@ -162,7 +180,7 @@ function parseSearchResults(html = "", query = "") {
 function parseGameInfo(html = "", pageUrl = "") {
   const h1Match = html.match(/<h1\b[^>]*>([\s\S]*?)<\/h1>/i);
   const ogTitleMatch = html.match(/<meta\b[^>]*property=["']og:title["'][^>]*content=["']([^"']+)["']/i);
-  const title = stripTags(h1Match?.[1] || ogTitleMatch?.[1] || "Mod APK");
+  const title = cleanTitle(h1Match?.[1] || ogTitleMatch?.[1] || "Mod APK");
 
   const ogImgMatch = html.match(/<meta\b[^>]*property=["']og:image["'][^>]*content=["']([^"']+)["']/i);
   const image = ogImgMatch ? absUrl(ogImgMatch[1], pageUrl) : null;
@@ -205,61 +223,161 @@ function parseGameInfo(html = "", pageUrl = "") {
   };
 }
 
-function parseDownloadPage(html = "", dlPageUrl = "", fallbackTitle = "Mod APK", fallbackVersion = null, fallbackSize = null) {
-  const variants = [];
-  const seenUrls = new Set();
+function extractAllLinksFromHtml(html = "", baseUrl = BASE_URL) {
+  const directOrGate = new Set();
+  const subPages = new Set();
+  const text = String(html || "").replace(/\\\//g, "/").replace(/&amp;/gi, "&");
 
-  const linkRegex = /<a\b[^>]*href=["']([^"']+)["'][^>]*>([\s\S]*?)<\/a>/gi;
-  for (const m of html.matchAll(linkRegex)) {
-    const rawHref = (m[1] || "").trim();
-    const abs = absUrl(rawHref, dlPageUrl || BASE_URL);
-    if (!abs || seenUrls.has(abs)) continue;
+  const consider = (raw) => {
+    if (!raw) return;
+    const u = absUrl(String(raw).trim().replace(/[,;]+$/, ""), baseUrl);
+    if (!u) return;
+    if (/\.(?:jpg|jpeg|png|webp|gif|css|js|svg|ico|woff2?|ttf|map)(?:[?#]|$)/i.test(u)) return;
+    if (isGateOrDirectUrl(u)) {
+      directOrGate.add(u);
+    } else if (isDownloadSubpage(u)) {
+      subPages.add(u);
+    }
+  };
+
+  for (const m of text.matchAll(/<a\b[^>]*href=["']([^"']+)["'][^>]*>([\s\S]*?)<\/a>/gi)) {
+    consider(m[1]);
+  }
+  for (const m of text.matchAll(/(?:href|src|data-href|data-url|data-download)\s*[:=]\s*["']([^"']+)["']/gi)) {
+    consider(m[1]);
+  }
+  for (const m of text.matchAll(/https?:\/\/[^\s"'<>`\\)]+/gi)) {
+    consider(m[0]);
+  }
+
+  return {
+    directOrGate: [...directOrGate],
+    subPages: [...subPages]
+  };
+}
+
+function parseVariantRowsFromHtml(html = "", pageUrl = "", fallbackVersion = null, fallbackSize = null) {
+  const rows = [];
+  const seen = new Set();
+
+  const anchorRegex = /<a\b[^>]*href=["']([^"']+)["'][^>]*>([\s\S]*?)<\/a>/gi;
+  for (const m of html.matchAll(anchorRegex)) {
+    const abs = absUrl(m[1], pageUrl);
+    if (!abs || seen.has(abs)) continue;
+    if (!isDownloadSubpage(abs) && !isGateOrDirectUrl(abs)) continue;
 
     const label = stripTags(m[2] || "") || abs;
-    const isVarPage = /liteapks\.com\/download\/[^/?#]+\/\d+/i.test(abs);
-    const isRealDl = isRealDownloadUrl(abs);
+    if (/^(?:download|home|apps|games|news|dmca|privacy|about|contact)$/i.test(label) && !isGateOrDirectUrl(abs)) {
+      continue;
+    }
 
-    if (isVarPage || isRealDl) {
-      seenUrls.add(abs);
-      const vSize = normalizeSize(`${label} ${abs}`) || fallbackSize || null;
-      const vVer = extractVersion(`${label} ${abs}`) || fallbackVersion || null;
+    seen.add(abs);
+    const vSize = normalizeSize(`${label} ${abs}`) || fallbackSize || null;
+    const vVer = extractVersion(`${label} ${abs}`) || fallbackVersion || null;
+
+    rows.push({
+      name: label.slice(0, 95),
+      version: vVer,
+      size: vSize,
+      url: abs,
+      directUrl: isGateOrDirectUrl(abs) ? abs : null
+    });
+  }
+
+  return rows;
+}
+
+async function fullScrapeDownloadChain(downloadPageUrl, refererUrl, fallbackTitle, fallbackVersion, fallbackSize) {
+  const visitedPages = new Set();
+  const allDirectOrGate = new Set();
+  const allSubPages = new Set();
+  let variants = [];
+
+  if (downloadPageUrl) {
+    visitedPages.add(downloadPageUrl);
+    const rootPage = await fetchHtml(downloadPageUrl, refererUrl || BASE_URL, 1);
+    if (rootPage.ok) {
+      variants = parseVariantRowsFromHtml(rootPage.html, rootPage.finalUrl || downloadPageUrl, fallbackVersion, fallbackSize);
+      const rootLinks = extractAllLinksFromHtml(rootPage.html, rootPage.finalUrl || downloadPageUrl);
+      rootLinks.directOrGate.forEach(u => allDirectOrGate.add(u));
+      rootLinks.subPages.forEach(u => allSubPages.add(u));
+    }
+  }
+
+  // Also check variant URLs as subpages if they point to /download/.../1, /2, etc.
+  for (const v of variants) {
+    if (isDownloadSubpage(v.url)) {
+      allSubPages.add(v.url);
+    } else if (isGateOrDirectUrl(v.url)) {
+      allDirectOrGate.add(v.url);
+    }
+  }
+
+  // Crawl subpages to extract real APK / openmods / liteapks.dev links
+  const subQueue = [...allSubPages].slice(0, 8);
+  for (const subUrl of subQueue) {
+    if (visitedPages.has(subUrl)) continue;
+    visitedPages.add(subUrl);
+
+    const subRes = await fetchHtml(subUrl, downloadPageUrl || BASE_URL, 1);
+    if (!subRes.ok) continue;
+
+    const extracted = extractAllLinksFromHtml(subRes.html, subRes.finalUrl || subUrl);
+    extracted.directOrGate.forEach(u => allDirectOrGate.add(u));
+
+    // Attach resolved directUrl back onto matching variant if found
+    const firstFound =
+      extracted.directOrGate.find(isDirectApkUrl) ||
+      extracted.directOrGate[0] ||
+      null;
+
+    if (firstFound) {
+      const targetVar = variants.find(v => v.url === subUrl);
+      if (targetVar && !targetVar.directUrl) {
+        targetVar.directUrl = firstFound;
+      }
+      if (!variants.some(v => v.url === firstFound)) {
+        variants.push({
+          name: /openmods\.org/i.test(firstFound) ? "OpenMods Mirror" : "Direct APK",
+          version: extractVersion(firstFound) || fallbackVersion || null,
+          size: normalizeSize(firstFound) || fallbackSize || null,
+          url: firstFound,
+          directUrl: firstFound
+        });
+      }
+    }
+  }
+
+  // Also ensure any directOrGate links are included in variants if variants list is empty
+  for (const dUrl of allDirectOrGate) {
+    if (!variants.some(v => v.url === dUrl || v.directUrl === dUrl)) {
       variants.push({
-        name: label.slice(0, 90),
-        version: vVer,
-        size: vSize,
-        url: abs
+        name: /openmods\.org/i.test(dUrl) ? "OpenMods Mirror" : "Direct APK",
+        version: extractVersion(dUrl) || fallbackVersion || null,
+        size: normalizeSize(dUrl) || fallbackSize || null,
+        url: dUrl,
+        directUrl: dUrl
       });
     }
   }
 
-  const unescaped = String(html || "").replace(/\\\//g, "/").replace(/&amp;/gi, "&");
-  for (const m of unescaped.matchAll(/https?:\/\/[^\s"'<>`\\)]+/gi)) {
-    const u = m[0].trim().replace(/[,;]+$/, "");
-    if (!isRealDownloadUrl(u) || seenUrls.has(u)) continue;
-    seenUrls.add(u);
-    variants.push({
-      name: /openmods\.org/i.test(u) ? "OpenMods Mirror" : "Direct APK",
-      version: extractVersion(u) || fallbackVersion || null,
-      size: normalizeSize(u) || fallbackSize || null,
-      url: u
-    });
-  }
-
-  const realLinks = variants.map(v => v.url).filter(isRealDownloadUrl);
-  const priorityDirect =
-    realLinks.find(u => /download\.liteapks\.dev/i.test(u)) ||
-    realLinks.find(u => /apk\.liteapks\.dev/i.test(u)) ||
-    realLinks.find(u => /dl\.openmods\.org\/go\//i.test(u)) ||
-    realLinks[0] ||
+  const allLinks = [...allDirectOrGate];
+  const priorityUrl =
+    allLinks.find(u => /download\.liteapks\.dev/i.test(u)) ||
+    allLinks.find(u => /apk\.liteapks\.dev/i.test(u)) ||
+    allLinks.find(u => /\.(?:apk|xapk|apks|zip|rar|7z)(?:[?#]|$)/i.test(u)) ||
+    allLinks.find(u => /dl\.openmods\.org\/go\//i.test(u)) ||
+    variants.find(v => v.directUrl)?.directUrl ||
     null;
 
   return {
     title: fallbackTitle,
     version: variants[0]?.version || fallbackVersion || null,
     size: variants[0]?.size || fallbackSize || null,
-    directUrl: priorityDirect,
-    dl: priorityDirect,
-    downloadUrl: priorityDirect,
+    directUrl: priorityUrl,
+    dl: priorityUrl,
+    downloadUrl: priorityUrl,
+    allLinks,
     variants,
     downloads: variants
   };
@@ -286,11 +404,10 @@ async function resolveGameByQuery(q = "", explicitUrl = "") {
   if (!list.length) return null;
 
   const qLower = query.toLowerCase();
-  const best =
+  return (
     list.find(it => (it.title || "").toLowerCase().includes(qLower)) ||
-    list[0];
-
-  return best;
+    list[0]
+  );
 }
 
 export default {
@@ -391,29 +508,17 @@ export default {
           gameInfo.downloadPageUrl ||
           (/\/download\//i.test(gamePageUrl) ? gamePageUrl : null);
 
-        let dlResult = {
-          title: gameInfo.title || matched?.title || q,
-          version: gameInfo.version || matched?.version || null,
-          size: gameInfo.size || matched?.size || null,
-          directUrl: null,
-          dl: null,
-          downloadUrl: null,
-          variants: [],
-          downloads: []
-        };
+        const baseTitle = gameInfo.title || matched?.title || q;
+        const baseVer = gameInfo.version || matched?.version || null;
+        const baseSize = gameInfo.size || matched?.size || null;
 
-        if (downloadPageUrl) {
-          const dlPage = await fetchHtml(downloadPageUrl, gamePageUrl, 1);
-          if (dlPage.ok) {
-            dlResult = parseDownloadPage(
-              dlPage.html,
-              dlPage.finalUrl || downloadPageUrl,
-              dlResult.title,
-              dlResult.version,
-              dlResult.size
-            );
-          }
-        }
+        const dlResult = await fullScrapeDownloadChain(
+          downloadPageUrl,
+          gamePage.finalUrl || gamePageUrl,
+          baseTitle,
+          baseVer,
+          baseSize
+        );
 
         return jsonResp({
           creator: CREATOR,
