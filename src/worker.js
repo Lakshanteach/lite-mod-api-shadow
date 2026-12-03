@@ -1,9 +1,10 @@
-const BASE_URL = "https://liteapks.com";
+const DEFAULT_BASE = "https://worldstories.org.uk";
 const CREATOR = "👨‍💻 SHADOW MOVIE X MAIN OWNER 👨‍💻";
 
 const UA_LIST = [
-  "Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/130.0.0.0 Safari/537.36",
-  "Mozilla/5.0 (Linux; Android 13; SM-G998B) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/129.0.0.0 Mobile Safari/537.36"
+  "Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/131.0.0.0 Safari/537.36",
+  "Mozilla/5.0 (X11; Linux x86_64) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/131.0.0.0 Safari/537.36",
+  "Mozilla/5.0 (iPhone; CPU iPhone OS 18_0 like Mac OS X) AppleWebKit/605.1.15 (KHTML, like Gecko) Version/18.0 Mobile/15E148 Safari/604.1"
 ];
 
 function pickUA(seed = 0) {
@@ -41,75 +42,76 @@ function decodeHtml(str = "") {
     .replace(/&nbsp;/gi, " ")
     .replace(/&bull;/gi, "•")
     .replace(/&starf;/gi, "★")
+    .replace(/\u00a0/g, " ")
+    .replace(/[ \t]+/g, " ")
     .trim();
 }
 
-function stripTags(html = "") {
-  return decodeHtml(String(html || "").replace(/<[^>]+>/g, " ").replace(/\s+/g, " ")).trim();
-}
-
-function cleanTitle(str = "") {
-  return decodeHtml(str)
-    .replace(/^View\s+/i, "")
-    .replace(/\s+details$/i, "")
-    .trim();
+function stripTagsKeepBreaks(html = "") {
+  return decodeHtml(
+    String(html || "")
+      .replace(/<br\s*\/?>/gi, "\n")
+      .replace(/<\/(?:p|div|h1|h2|h3|h4|blockquote|li)>/gi, "\n")
+      .replace(/<[^>]+>/g, " ")
+      .replace(/\n{3,}/g, "\n\n")
+  );
 }
 
 function stripHash(u = "") {
   return String(u || "").replace(/#.*$/, "");
 }
 
-function absUrl(href = "", base = BASE_URL) {
+function absUrl(href = "", base = DEFAULT_BASE) {
   if (!href) return null;
   const s = String(href).trim();
   if (!s || s.startsWith("#") || s.startsWith("javascript:") || s.startsWith("mailto:")) return null;
   try {
-    return new URL(s, base).toString();
+    const parsed = new URL(s, base);
+    if (!/^https?:$/i.test(parsed.protocol)) return null;
+    return parsed.toString();
   } catch (_) {
     return null;
   }
-}
-
-function normalizeSize(raw = "") {
-  if (!raw) return null;
-  const m = String(raw).match(/(\d+(?:[.,]\d+)?)\s*(GB|MB|KB|G|M|K)\b/i);
-  if (!m) return null;
-  const val = m[1].replace(",", ".");
-  if (/^0(?:\.0+)?$/.test(val)) return null;
-  const unit = m[2].toUpperCase();
-  if (unit === "G") return `${val} GB`;
-  if (unit === "M") return `${val} MB`;
-  if (unit === "K") return `${val} KB`;
-  return `${val} ${unit}`;
-}
-
-function extractVersion(text = "") {
-  const m = String(text || "").match(/\bv?(\d+(?:\.\d+){1,4}(?:[-_\s]?[a-zA-Z0-9]+)?)\b/i);
-  if (!m) return null;
-  let v = m[1].trim().replace(/\s+\d{1,4}$/, "").trim();
-  if (!v || v === "0.5" || v === "1.4") return null;
-  return v;
-}
-
-function isRealBinaryOrGateUrl(u = "") {
-  if (!u || typeof u !== "string") return false;
-  return (
-    /(?:apk|download)\.liteapks\.dev/i.test(u) ||
-    /dl\.openmods\.org\/go\//i.test(u) ||
-    /\.(?:apk|xapk|apks|zip|rar|7z|obb)(?:[?#]|$)/i.test(u)
-  );
-}
-
-function isDownloadSubpage(u = "") {
-  if (!u || typeof u !== "string") return false;
-  return /liteapks\.com\/download\/[^/?#]+(?:\/\d+)?/i.test(u);
 }
 
 function isStaticAsset(u = "") {
   return /\.(?:css|js|png|jpg|jpeg|webp|gif|svg|ico|woff2?|ttf|map)(?:[?#]|$)/i.test(u);
 }
 
-async function fetchHtml(url, referer = BASE_URL, retry = 1) {
+function isNoiseImage(u = "") {
+  return /(?:logo|icon|avatar|emoji|gravatar|sprite|banner-ads|pixel|tracking|favicon|svg|arrow-left|arrow-right)(?:[?#_/.-]|$)/i.test(u);
+}
+
+function isJunkStoryLine(line = "") {
+  const s = String(line || "").trim();
+  if (!s || s.length < 12) return true;
+  if (/^this story is available in:?$/i.test(s)) return true;
+  if (/^(?:an?\s+)?(?:english|sinhala|tamil|arabic|french|german|spanish|bengali|urdu)\s+story$/i.test(s)) return true;
+  if (/^(?:next|previous|back to top|read more|download|share|print|listen|audio)$/i.test(s)) return true;
+  if (/cookie|privacy policy|terms of use|kidsout|worldstories\.org\.uk|all rights reserved/i.test(s) && s.length < 140) {
+    return true;
+  }
+  return false;
+}
+
+function humanizeSlug(slug = "") {
+  return decodeURIComponent(String(slug || ""))
+    .replace(/[-_]+/g, " ")
+    .replace(/\b\w/g, ch => ch.toUpperCase())
+    .trim();
+}
+
+function extractBookId(pageUrl = "", html = "") {
+  const urlMatch = String(pageUrl || "").match(/\/reader\/[^/?#]+\/[^/?#]+\/(\d+)/i);
+  if (urlMatch?.[1]) return urlMatch[1];
+
+  const bookImgMatch = String(html || "").match(/\/content\/book\/(\d+)\//i);
+  if (bookImgMatch?.[1]) return bookImgMatch[1];
+
+  return null;
+}
+
+async function fetchPage(url, referer = DEFAULT_BASE, retry = 1) {
   for (let attempt = 0; attempt <= retry; attempt++) {
     try {
       const res = await fetch(url, {
@@ -124,264 +126,371 @@ async function fetchHtml(url, referer = BASE_URL, retry = 1) {
       });
       if (res.ok) {
         const text = await res.text();
-        if (text && text.length > 50) {
-          return { ok: true, html: text, finalUrl: res.url || url };
+        if (text && text.length > 30) {
+          return {
+            ok: true,
+            html: text,
+            finalUrl: res.url || url,
+            origin: new URL(res.url || url).origin
+          };
         }
       }
     } catch (_) {}
   }
-  return { ok: false, html: "", finalUrl: url };
+  return { ok: false, html: "", finalUrl: url, origin: DEFAULT_BASE };
 }
 
-function parseSearchResults(html = "", query = "") {
+function findCardImageNear(html = "", index = 0, href = "", baseOrigin = DEFAULT_BASE) {
+  const slug = href.split("/").filter(Boolean).pop() || "";
+  const cleanSlug = slug.replace(/-[a-z]+-\d+$/i, "").replace(/-\d+$/i, "");
+
+  if (cleanSlug && cleanSlug.length >= 3) {
+    const escaped = cleanSlug.replace(/[-/\\^$*+?.()|[\]{}]/g, "\\$&");
+    const slugRe = new RegExp(
+      `<img\\b[^>]*(?:data-src|data-lazy-src|data-original|src)=["']([^"']*${escaped}[^"']*)["'][^>]*>`,
+      "i"
+    );
+    const sm = html.match(slugRe);
+    if (sm?.[1]) {
+      const u = absUrl(sm[1], baseOrigin);
+      if (u && !isNoiseImage(u)) return u;
+    }
+  }
+
+  const start = Math.max(0, index - 900);
+  const end = Math.min(html.length, index + 900);
+  const windowHtml = html.slice(start, end);
+  for (const im of windowHtml.matchAll(/<img\b[^>]*(?:data-src|data-lazy-src|data-original|src)=["']([^"']+)["'][^>]*>/gi)) {
+    const u = absUrl(im[1], baseOrigin);
+    if (u && !isNoiseImage(u)) return u;
+  }
+
+  return null;
+}
+
+function parseStoriesFromHtml(html = "", baseOrigin = DEFAULT_BASE, defaultLang = "english") {
   const results = [];
   const seen = new Set();
-  const isNew = String(query || "").trim().toLowerCase() === "new";
 
-  const anchorRegex = /<a\b[^>]*href=["']([^"']+)["'][^>]*>([\s\S]*?)<\/a>/gi;
+  const anchorRegex = /<a\b[^>]*href=["']([^"']*\/reader\/[^"']+)["'][^>]*>([\s\S]*?)<\/a>/gi;
   for (const m of html.matchAll(anchorRegex)) {
-    const href = stripHash(absUrl(m[1], BASE_URL) || "");
-    if (!href || !href.startsWith(BASE_URL)) continue;
-    if (
-      /\/(?:category|tag|page|download|dmca|privacy|about|contact|search|wp-admin|wp-content|apps|games|news|browse-apps-games|advertiser|modding-job|modding-required|report)\b/i.test(href) ||
-      isStaticAsset(href)
-    ) continue;
+    const href = stripHash(absUrl(m[1], baseOrigin) || "");
+    if (!href || seen.has(href) || isStaticAsset(href)) continue;
 
-    if (!/\.html(?:[?#]|$)/i.test(href) && !/^https:\/\/liteapks\.com\/[a-z0-9-]+\/?$/i.test(href)) continue;
+    let slug = "";
+    let lang = defaultLang;
+    let id = "";
+    try {
+      const uObj = new URL(href);
+      const parts = uObj.pathname.split("/").filter(Boolean);
+      const readerIdx = parts.indexOf("reader");
+      if (readerIdx !== -1) {
+        slug = parts[readerIdx + 1] || "";
+        lang = parts[readerIdx + 2] || defaultLang;
+        id = parts[readerIdx + 3] || "";
+      }
+    } catch (_) {}
 
-    const innerHtml = m[2] || "";
-    const imgMatch = innerHtml.match(/<img\b[^>]*?(?:data-src|data-lazy-src|src)=["']([^"']+)["'][^>]*>/i);
-    const img = imgMatch ? absUrl(imgMatch[1], BASE_URL) : null;
-    if (!img) continue;
+    const titleAttrMatch = m[0].match(/\b(?:title|aria-label)=["']([^"']{1,200})["']/i);
+    let title = decodeHtml(titleAttrMatch?.[1] || stripTagsKeepBreaks(m[2] || ""));
+    if (!title || title.length < 2) {
+      title = humanizeSlug(slug) || "Story";
+    }
 
-    const titleAttrMatch = m[0].match(/\b(?:title|aria-label)=["']([^"']{2,140})["']/i);
-    const title = cleanTitle(titleAttrMatch?.[1] || stripTags(innerHtml) || "");
-
-    if (!title || title.length < 2 || /^download$/i.test(title)) continue;
-    if (seen.has(href)) continue;
     seen.add(href);
-
     results.push({
+      id,
       title,
-      version: extractVersion(title),
-      size: normalizeSize(title),
+      slug,
+      language: lang,
       url: href,
-      image: img
+      image: findCardImageNear(html, m.index || 0, href, baseOrigin)
     });
+  }
 
-    if (results.length >= 20) break;
+  for (const m of html.matchAll(/https?:\/\/[^\s"'<>`\\)]+\/reader\/[^\s"'<>`\\)]+/gi)) {
+    const href = stripHash(m[0].replace(/[,;]+$/, ""));
+    if (!href || seen.has(href) || isStaticAsset(href)) continue;
+
+    let slug = "";
+    let lang = defaultLang;
+    let id = "";
+    try {
+      const uObj = new URL(href);
+      const parts = uObj.pathname.split("/").filter(Boolean);
+      const readerIdx = parts.indexOf("reader");
+      if (readerIdx !== -1) {
+        slug = parts[readerIdx + 1] || "";
+        lang = parts[readerIdx + 2] || defaultLang;
+        id = parts[readerIdx + 3] || "";
+      }
+    } catch (_) {}
+
+    seen.add(href);
+    results.push({
+      id,
+      title: humanizeSlug(slug) || "Story",
+      slug,
+      language: lang,
+      url: href,
+      image: null
+    });
+  }
+
+  return results;
+}
+
+function extractCleanParagraphs(html = "") {
+  // Remove scripts, styles, nav, header, footer before extracting paragraphs
+  const cleanedHtml = String(html || "")
+    .replace(/<(?:script|style|noscript|nav|header|footer|aside)\b[\s\S]*?<\/(?:script|style|noscript|nav|header|footer|aside)>/gi, " ");
+
+  const paragraphs = [];
+  const seen = new Set();
+
+  for (const m of cleanedHtml.matchAll(/<p\b[^>]*>([\s\S]*?)<\/p>/gi)) {
+    const rawBlock = stripTagsKeepBreaks(m[1] || "");
+    const lines = rawBlock
+      .split(/\n+/)
+      .map(l => l.replace(/\s+/g, " ").trim())
+      .filter(l => !isJunkStoryLine(l));
+
+    for (const line of lines) {
+      if (!seen.has(line)) {
+        seen.add(line);
+        paragraphs.push(line);
+      }
+    }
+  }
+
+  return paragraphs;
+}
+
+function parseStoryInfo(html = "", pageUrl = "", baseOrigin = DEFAULT_BASE, fallbackImage = null) {
+  const h1Match = html.match(/<h1\b[^>]*>([\s\S]*?)<\/h1>/i);
+  const ogTitleMatch = html.match(/<meta\b[^>]*property=["']og:title["'][^>]*content=["']([^"']+)["']/i);
+  const pageTitleMatch = html.match(/<title\b[^>]*>([\s\S]*?)<\/title>/i);
+
+  const rawTitle =
+    decodeHtml(stripTagsKeepBreaks(h1Match?.[1] || "")) ||
+    decodeHtml(ogTitleMatch?.[1] || "") ||
+    decodeHtml(pageTitleMatch?.[1] || "").replace(/\s*\|\s*World\s*Stories.*$/i, "").trim() ||
+    "Story";
+
+  const ogImgMatch = html.match(/<meta\b[^>]*property=["']og:image["'][^>]*content=["']([^"']+)["']/i);
+  const twitterImgMatch = html.match(/<meta\b[^>]*name=["']twitter:image["'][^>]*content=["']([^"']+)["']/i);
+  const metaDescMatch = html.match(/<meta\b[^>]*name=["']description["'][^>]*content=["']([^"']+)["']/i);
+
+  const paragraphs = extractCleanParagraphs(html);
+
+  const bookId = extractBookId(pageUrl, html);
+  let audioUrl = null;
+
+  const allAudioMatches = [
+    ...[...html.matchAll(/<(?:audio|source)\b[^>]*src=["']([^"']+)["'][^>]*>/gi)].map(m => absUrl(m[1], baseOrigin)),
+    ...[...html.matchAll(/https?:\/\/[^\s"'<>`\\)]+\.(?:mp3|ogg|wav|m4a)(?:[^\s"'<>`\\)]*)?/gi)].map(m => m[0].replace(/[,;]+$/, ""))
+  ].filter(Boolean);
+
+  if (bookId) {
+    const bookAudio = allAudioMatches.find(u => new RegExp(`/content/book/${bookId}/`, "i").test(u));
+    if (bookAudio) audioUrl = bookAudio;
+  } else if (allAudioMatches.length === 1) {
+    audioUrl = allAudioMatches[0];
+  }
+
+  const images = [];
+  const seenImg = new Set();
+
+  const pushImg = (rawSrc) => {
+    const u = absUrl(rawSrc, baseOrigin);
+    if (!u || seenImg.has(u) || isNoiseImage(u)) return;
+    seenImg.add(u);
+    images.push(u);
+  };
+
+  if (ogImgMatch?.[1]) pushImg(ogImgMatch[1]);
+  if (twitterImgMatch?.[1]) pushImg(twitterImgMatch[1]);
+
+  for (const m of html.matchAll(/<img\b[^>]*(?:data-src|data-lazy-src|data-original|src)=["']([^"']+)["'][^>]*>/gi)) {
+    pushImg(m[1]);
+  }
+
+  for (const m of html.matchAll(/background-image\s*:\s*url\(["']?([^"')]+)["']?\)/gi)) {
+    pushImg(m[1]);
+  }
+
+  if (fallbackImage) pushImg(fallbackImage);
+
+  const primaryImage = images[0] || fallbackImage || null;
+
+  const translations = [];
+  const seenTr = new Set();
+  for (const m of html.matchAll(/<a\b[^>]*href=["']([^"']*\/reader\/[^"']+)["'][^>]*>([\s\S]*?)<\/a>/gi)) {
+    const tUrl = stripHash(absUrl(m[1], baseOrigin) || "");
+    const tLabel = decodeHtml(stripTagsKeepBreaks(m[2] || ""));
+    if (!tUrl || tUrl === pageUrl || seenTr.has(tUrl)) continue;
+    seenTr.add(tUrl);
+    translations.push({
+      language: tLabel || "Translation",
+      url: tUrl
+    });
   }
 
   return {
-    category: isNew ? "new" : "search",
-    results
+    title: rawTitle,
+    image: primaryImage,
+    thumbnail: primaryImage,
+    cover: primaryImage,
+    images,
+    audio: audioUrl,
+    description: metaDescMatch && !isJunkStoryLine(metaDescMatch[1])
+      ? decodeHtml(metaDescMatch[1])
+      : (paragraphs[0] || null),
+    story: paragraphs.join("\n\n"),
+    paragraphs,
+    translations
   };
 }
 
-function parseGameInfo(html = "", pageUrl = "") {
-  const h1Match = html.match(/<h1\b[^>]*>([\s\S]*?)<\/h1>/i);
-  const ogTitleMatch = html.match(/<meta\b[^>]*property=["']og:title["'][^>]*content=["']([^"']+)["']/i);
-  const title = cleanTitle(h1Match?.[1] || ogTitleMatch?.[1] || "Mod APK");
+async function collectAllStories(baseOrigin = DEFAULT_BASE, lang = "english") {
+  const candidates = [
+    `${baseOrigin}/lang/${encodeURIComponent(lang || "english")}`,
+    baseOrigin,
+    `${baseOrigin}/stories`,
+    `${baseOrigin}/sitemap.xml`
+  ];
 
-  const ogImgMatch = html.match(/<meta\b[^>]*property=["']og:image["'][^>]*content=["']([^"']+)["']/i);
-  const image = ogImgMatch ? absUrl(ogImgMatch[1], pageUrl) : null;
+  const merged = [];
+  const seen = new Set();
 
-  const metaDescMatch = html.match(/<meta\b[^>]*name=["']description["'][^>]*content=["']([^"']+)["']/i);
-  const description = metaDescMatch ? decodeHtml(metaDescMatch[1]) : null;
-
-  const fullText = stripTags(html);
-  const version = extractVersion(`${title} ${fullText.slice(0, 1200)}`);
-  const size = normalizeSize(`${title} ${fullText.slice(0, 1500)}`);
-
-  const ssSet = new Set();
-  for (const m of html.matchAll(/<img\b[^>]*?(?:data-src|data-lazy-src|src)=["']([^"']+)["'][^>]*>/gi)) {
-    const u = absUrl(m[1], pageUrl);
-    if (!u) continue;
-    if (/150x150|avatar|logo|icon|emoji|gravatar|svg/i.test(u)) continue;
-    if (/\.(?:jpg|jpeg|png|webp)(?:[?#]|$)/i.test(u) && u !== image) {
-      ssSet.add(u);
+  for (const url of candidates) {
+    const page = await fetchPage(url, baseOrigin, 1);
+    if (!page.ok) continue;
+    const list = parseStoriesFromHtml(page.html, page.origin, lang);
+    for (const item of list) {
+      if (!seen.has(item.url)) {
+        seen.add(item.url);
+        merged.push(item);
+      }
     }
-    if (ssSet.size >= 8) break;
-  }
-
-  let downloadPageUrl = null;
-  for (const m of html.matchAll(/href=["']([^"']*\/download\/[^"']+)["']/gi)) {
-    const u = stripHash(absUrl(m[1], pageUrl) || "");
-    if (u && /liteapks\.com\/download\//i.test(u)) {
-      downloadPageUrl = u;
+    if (merged.length >= 30 && url.includes("/lang/")) {
       break;
     }
   }
 
-  return {
-    title,
-    version,
-    size,
-    image,
-    description,
-    ss: [...ssSet],
-    downloadPageUrl
-  };
+  return merged;
 }
 
-function extractRealLinksFromHtml(html = "", baseUrl = BASE_URL) {
-  const realLinks = new Set();
-  const subPages = new Set();
-  const text = String(html || "").replace(/\\\//g, "/").replace(/&amp;/gi, "&");
+async function handleSearch(q = "", urlParam = "", lang = "english") {
+  let allStories = [];
 
-  const consider = (raw) => {
-    if (!raw) return;
-    const cleaned = String(raw).trim().replace(/[,;]+$/, "");
-    if (!cleaned || cleaned.startsWith("#") || cleaned.startsWith("javascript:")) return;
-    const abs = absUrl(cleaned, baseUrl);
-    if (!abs || isStaticAsset(abs)) return;
-    const cleanNoHash = stripHash(abs);
-
-    if (isRealBinaryOrGateUrl(cleanNoHash)) {
-      realLinks.add(cleanNoHash);
-    } else if (isDownloadSubpage(cleanNoHash)) {
-      subPages.add(cleanNoHash);
+  if (urlParam && /^https?:\/\//i.test(urlParam)) {
+    const page = await fetchPage(urlParam, DEFAULT_BASE, 1);
+    if (!page.ok) {
+      return {
+        ok: false,
+        status: 502,
+        data: {
+          creator: CREATOR,
+          ok: false,
+          source: DEFAULT_BASE,
+          language: lang,
+          query: q,
+          total: 0,
+          results: []
+        }
+      };
     }
-  };
+    allStories = parseStoriesFromHtml(page.html, page.origin, lang);
+  } else {
+    allStories = await collectAllStories(DEFAULT_BASE, lang);
+  }
 
-  for (const m of text.matchAll(/<a\b[^>]*href=["']([^"']+)["'][^>]*>([\s\S]*?)<\/a>/gi)) {
-    consider(m[1]);
-  }
-  for (const m of text.matchAll(/(?:href|src|data-href|data-url|data-download|action)\s*[:=]\s*["']([^"']+)["']/gi)) {
-    consider(m[1]);
-  }
-  for (const m of text.matchAll(/https?:\/\/[a-zA-Z0-9.-]+\.[a-zA-Z]{2,}[^\s"'<>`\\)]*/g)) {
-    consider(m[0]);
-  }
+  const cleanQ = String(q || "").trim().toLowerCase();
+  const results =
+    !cleanQ || cleanQ === "all" || cleanQ === "*"
+      ? allStories
+      : allStories.filter(item =>
+          `${item.title} ${item.slug} ${item.language}`.toLowerCase().includes(cleanQ)
+        );
 
   return {
-    realLinks: [...realLinks],
-    subPages: [...subPages]
+    ok: true,
+    status: 200,
+    data: {
+      creator: CREATOR,
+      ok: true,
+      source: DEFAULT_BASE,
+      language: lang,
+      query: q,
+      total: results.length,
+      results
+    }
   };
 }
 
-function parseVariantRowsFromHtml(html = "", pageUrl = "", fallbackVersion = null, fallbackSize = null) {
-  const rows = [];
-  const seen = new Set();
+async function handleInformation(q = "", urlParam = "", lang = "english") {
+  let targetUrl = urlParam && /^https?:\/\//i.test(urlParam) ? stripHash(urlParam) : "";
+  let fallbackImage = null;
 
-  const anchorRegex = /<a\b[^>]*href=["']([^"']+)["'][^>]*>([\s\S]*?)<\/a>/gi;
-  for (const m of html.matchAll(anchorRegex)) {
-    const abs = stripHash(absUrl(m[1], pageUrl) || "");
-    if (!abs || seen.has(abs)) continue;
-    if (!isDownloadSubpage(abs) && !isRealBinaryOrGateUrl(abs)) continue;
+  if (q || !targetUrl) {
+    const searchRes = await handleSearch(q || "", "", lang);
+    if (searchRes.ok && Array.isArray(searchRes.data.results) && searchRes.data.results.length) {
+      const qLower = (q || "").toLowerCase();
+      const matched =
+        searchRes.data.results.find(r => (r.title || "").toLowerCase() === qLower) ||
+        searchRes.data.results.find(r => (r.title || "").toLowerCase().includes(qLower)) ||
+        (targetUrl ? searchRes.data.results.find(r => stripHash(r.url) === targetUrl) : null) ||
+        searchRes.data.results[0];
 
-    const label = stripTags(m[2] || "") || abs;
-    if (/^(?:download|home|apps|games|news|dmca|privacy|about|contact)$/i.test(label) && !isRealBinaryOrGateUrl(abs)) {
-      continue;
-    }
-
-    seen.add(abs);
-    const vSize = normalizeSize(`${label} ${abs}`) || fallbackSize || null;
-    const vVer = extractVersion(`${label} ${abs}`) || fallbackVersion || null;
-
-    rows.push({
-      name: label.slice(0, 95),
-      version: vVer,
-      size: vSize,
-      url: abs,
-      directUrl: isRealBinaryOrGateUrl(abs) ? abs : null
-    });
-  }
-
-  return rows;
-}
-
-async function resolveDownloadInfo(downloadPageUrl, refererUrl, fallbackTitle, fallbackVersion, fallbackSize) {
-  const visited = new Set();
-  const realLinks = new Set();
-  const subPages = new Set();
-  let variants = [];
-
-  if (downloadPageUrl) {
-    const cleanRoot = stripHash(downloadPageUrl);
-    visited.add(cleanRoot);
-    const rootPage = await fetchHtml(cleanRoot, refererUrl || BASE_URL, 1);
-    if (rootPage.ok) {
-      const base = stripHash(rootPage.finalUrl || cleanRoot);
-      variants = parseVariantRowsFromHtml(rootPage.html, base, fallbackVersion, fallbackSize);
-      const rootLinks = extractRealLinksFromHtml(rootPage.html, base);
-      rootLinks.realLinks.forEach(u => realLinks.add(u));
-      rootLinks.subPages.forEach(u => subPages.add(u));
+      if (!targetUrl) targetUrl = matched?.url || "";
+      fallbackImage = matched?.image || null;
     }
   }
 
-  for (const v of variants) {
-    if (isRealBinaryOrGateUrl(v.url)) {
-      realLinks.add(v.url);
-    } else if (isDownloadSubpage(v.url)) {
-      subPages.add(v.url);
-    }
+  if (!targetUrl) {
+    return {
+      ok: false,
+      status: 404,
+      data: {
+        creator: CREATOR,
+        ok: false,
+        query: q,
+        error: "Story not found"
+      }
+    };
   }
 
-  for (const subUrl of [...subPages].slice(0, 8)) {
-    if (visited.has(subUrl)) continue;
-    visited.add(subUrl);
-
-    const subRes = await fetchHtml(subUrl, downloadPageUrl || BASE_URL, 1);
-    if (!subRes.ok) continue;
-
-    const base = stripHash(subRes.finalUrl || subUrl);
-    const extracted = extractRealLinksFromHtml(subRes.html, base);
-    extracted.realLinks.forEach(u => realLinks.add(u));
-
-    const foundDirect = extracted.realLinks[0] || null;
-    if (foundDirect) {
-      const targetVar = variants.find(v => v.url === subUrl);
-      if (targetVar) targetVar.directUrl = foundDirect;
-    }
+  const page = await fetchPage(targetUrl, DEFAULT_BASE, 1);
+  if (!page.ok) {
+    return {
+      ok: false,
+      status: 502,
+      data: {
+        creator: CREATOR,
+        ok: false,
+        query: q,
+        url: targetUrl,
+        error: "Failed to fetch story page"
+      }
+    };
   }
 
-  const allReal = [...realLinks];
-  const priorityUrl =
-    allReal.find(u => /download\.liteapks\.dev/i.test(u)) ||
-    allReal.find(u => /apk\.liteapks\.dev/i.test(u)) ||
-    allReal.find(u => /\.(?:apk|xapk|apks|zip|rar|7z)(?:[?#]|$)/i.test(u)) ||
-    allReal.find(u => /dl\.openmods\.org\/go\//i.test(u)) ||
-    null;
+  const finalUrl = stripHash(page.finalUrl || targetUrl);
+  const info = parseStoryInfo(page.html, finalUrl, page.origin, fallbackImage);
 
   return {
-    title: fallbackTitle,
-    version: variants[0]?.version || fallbackVersion || null,
-    size: variants[0]?.size || fallbackSize || null,
-    directUrl: priorityUrl,
-    dl: priorityUrl,
-    downloadUrl: priorityUrl,
-    allLinks: allReal,
-    variants,
-    downloads: variants
+    ok: true,
+    status: 200,
+    data: {
+      creator: CREATOR,
+      ok: true,
+      source: page.origin,
+      query: q,
+      url: finalUrl,
+      ...info
+    }
   };
-}
-
-async function resolveGameByQuery(q = "", explicitUrl = "") {
-  if (explicitUrl && /^https?:\/\//i.test(explicitUrl)) {
-    return { url: stripHash(explicitUrl), title: q || "Mod APK" };
-  }
-
-  const query = String(q || "").trim();
-  if (!query) return null;
-
-  const searchUrl =
-    query.toLowerCase() === "new"
-      ? `${BASE_URL}/`
-      : `${BASE_URL}/?s=${encodeURIComponent(query)}`;
-
-  const sRes = await fetchHtml(searchUrl, BASE_URL, 1);
-  if (!sRes.ok) return null;
-
-  const parsed = parseSearchResults(sRes.html, query);
-  const list = parsed.results || [];
-  if (!list.length) return null;
-
-  const qLower = query.toLowerCase();
-  return (
-    list.find(it => (it.title || "").toLowerCase().includes(qLower)) ||
-    list[0]
-  );
 }
 
 export default {
@@ -391,122 +500,43 @@ export default {
     }
 
     const reqUrl = new URL(request.url);
+    const origin = reqUrl.origin;
     const pathname = reqUrl.pathname.replace(/\/+$/, "") || "/";
     const q = (reqUrl.searchParams.get("q") || "").trim();
     const urlParam = (reqUrl.searchParams.get("url") || "").trim();
+    const lang = (reqUrl.searchParams.get("lang") || "english").trim().toLowerCase();
 
     try {
       if (pathname === "/" || pathname === "/health") {
         return jsonResp({
           creator: CREATOR,
           ok: true,
-          source: BASE_URL,
-          endpoints: ["/search?q=", "/info?q=", "/dl?q="]
+          status: "healthy",
+          source: DEFAULT_BASE,
+          endpoints: {
+            health: `${origin}/health`,
+            search_all: `${origin}/search?q=`,
+            search_filter: `${origin}/search?q=friend&lang=english`,
+            information_by_q: `${origin}/information?q=A%20Good%20Friend`,
+            information_by_url: `${origin}/information?url=https://worldstories.org.uk/reader/a-good-friend/english/246`
+          }
         });
       }
 
       if (pathname === "/search") {
-        if (!q && !urlParam) {
-          return jsonResp({ creator: CREATOR, ok: false, error: "Missing ?q= parameter" }, 400);
-        }
-        const target =
-          q.toLowerCase() === "new"
-            ? `${BASE_URL}/`
-            : `${BASE_URL}/?s=${encodeURIComponent(q)}`;
-
-        const page = await fetchHtml(target, BASE_URL, 1);
-        if (!page.ok) {
-          return jsonResp({ creator: CREATOR, ok: false, query: q, results: [] }, 502);
-        }
-
-        const parsed = parseSearchResults(page.html, q);
-        return jsonResp({
-          creator: CREATOR,
-          ok: true,
-          source: BASE_URL,
-          endpoint: "/search",
-          query: q,
-          ...parsed
-        });
+        const out = await handleSearch(q, urlParam, lang);
+        return jsonResp(out.data, out.status);
       }
 
-      if (pathname === "/info") {
+      if (pathname === "/information") {
         if (!q && !urlParam) {
-          return jsonResp({ creator: CREATOR, ok: false, error: "Missing ?q= parameter" }, 400);
+          return jsonResp({ creator: CREATOR, ok: false, error: "Missing ?q= or ?url= parameter" }, 400);
         }
-
-        const matched = await resolveGameByQuery(q, urlParam);
-        if (!matched?.url) {
-          return jsonResp({ creator: CREATOR, ok: false, query: q, error: "App/Game not found" }, 404);
-        }
-
-        const page = await fetchHtml(matched.url, BASE_URL, 1);
-        if (!page.ok) {
-          return jsonResp({ creator: CREATOR, ok: false, query: q, url: matched.url }, 502);
-        }
-
-        const info = parseGameInfo(page.html, page.finalUrl || matched.url);
-        return jsonResp({
-          creator: CREATOR,
-          ok: true,
-          source: BASE_URL,
-          endpoint: "/info",
-          query: q,
-          url: page.finalUrl || matched.url,
-          title: info.title || matched.title,
-          version: info.version || matched.version || null,
-          size: info.size || matched.size || null,
-          image: info.image || matched.image || null,
-          description: info.description,
-          ss: info.ss,
-          screenshots: info.ss,
-          downloadPageUrl: info.downloadPageUrl
-        });
+        const out = await handleInformation(q, urlParam, lang);
+        return jsonResp(out.data, out.status);
       }
 
-      if (pathname === "/dl") {
-        if (!q && !urlParam) {
-          return jsonResp({ creator: CREATOR, ok: false, error: "Missing ?q= parameter" }, 400);
-        }
-
-        const matched = await resolveGameByQuery(q, urlParam);
-        const gamePageUrl = stripHash(matched?.url || urlParam || "");
-        if (!gamePageUrl) {
-          return jsonResp({ creator: CREATOR, ok: false, query: q, error: "App/Game not found" }, 404);
-        }
-
-        const gamePage = await fetchHtml(gamePageUrl, BASE_URL, 1);
-        const gameInfo = gamePage.ok ? parseGameInfo(gamePage.html, gamePage.finalUrl || gamePageUrl) : {};
-
-        const downloadPageUrl =
-          gameInfo.downloadPageUrl ||
-          (/\/download\//i.test(gamePageUrl) ? gamePageUrl : null);
-
-        const baseTitle = gameInfo.title || matched?.title || q;
-        const baseVer = gameInfo.version || matched?.version || null;
-        const baseSize = gameInfo.size || matched?.size || null;
-
-        const dlResult = await resolveDownloadInfo(
-          downloadPageUrl,
-          gamePage.finalUrl || gamePageUrl,
-          baseTitle,
-          baseVer,
-          baseSize
-        );
-
-        return jsonResp({
-          creator: CREATOR,
-          ok: true,
-          source: BASE_URL,
-          endpoint: "/dl",
-          query: q,
-          gamePageUrl: stripHash(gamePage.finalUrl || gamePageUrl),
-          downloadPageUrl,
-          ...dlResult
-        });
-      }
-
-      return jsonResp({ creator: CREATOR, ok: false, error: "Not found" }, 404);
+      return jsonResp({ creator: CREATOR, ok: false, error: "Endpoint not found" }, 404);
     } catch (err) {
       return jsonResp({ creator: CREATOR, ok: false, error: err.message || "Internal error" }, 500);
     }
